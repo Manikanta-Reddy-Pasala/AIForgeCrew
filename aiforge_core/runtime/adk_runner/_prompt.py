@@ -148,7 +148,8 @@ def _build_prompt(ticket, memory_md: str) -> str:
             f"## Title\n{ticket.title}\n\n"
             f"## Body\n{ticket.body or '(no body)'}\n"
             + pkg._operator_comments_block(ticket)
-            + pkg._attachments_block(ticket))
+            + pkg._attachments_block(ticket)
+            + pkg._related_repos_block(ticket))
     # Pass the ticket's repo root so REPO-SCOPED skills/workflows (in
     # <repo>/.aiforge/…) load too, not just the global ones. cwd=None loaded
     # global-only, so a repo-specific playbook was silently ignored by the
@@ -158,6 +159,30 @@ def _build_prompt(ticket, memory_md: str) -> str:
     prefix, used_skills, used_workflows = pkg._playbook_prefix(hay, repo_cwd)
     pkg._emit_context_injected(ticket, used_skills, used_workflows)
     return prefix + body + pkg._vision_block(ticket)
+
+
+def _related_repos_block(ticket) -> str:
+    """When the runner routed this ticket (``metadata.project_route``), tell
+    the agents which repo was chosen and which related repos the routing table
+    lists. The run edits only its own worktree, so related repos are named for
+    the Planner/Doer to account for, not edited here."""
+    route = (ticket.metadata or {}).get("project_route")
+    if not isinstance(route, dict) or not route.get("project"):
+        return ""
+    also = [a for a in (route.get("also") or []) if isinstance(a, str) and a]
+    matched = [m for m in (route.get("matched") or []) if isinstance(m, str)]
+    out = (f"\n## Target repository\n"
+           f"This ticket did not name a project; it was routed to "
+           f"`{route['project']}`"
+           + (f" (matched: {', '.join(matched)})" if matched
+              else " (the configured default)") + ".\n")
+    if also:
+        out += ("Related repositories that may need matching changes: "
+                + ", ".join(f"`{a}`" for a in also)
+                + ". This run works only in the target repository's worktree: "
+                "make the change there and name in your final summary any "
+                "change a related repository still needs.\n")
+    return out
 
 
 def _ticket_force_provider(ticket) -> str | None:

@@ -38,6 +38,7 @@ from ._prompt import (  # noqa: F401  # re-exported
     _ingest_ticket_external_refs,
     _operator_comments_block,
     _playbook_prefix,
+    _related_repos_block,
     _ticket_force_provider,
     _vision_block,
 )
@@ -107,7 +108,62 @@ def _no_repo_metadata(ticket) -> dict:
     root = os.environ.get("AIFORGE_WORKTREE_ROOT", "~/codeRepo")
     return {"error": (f"no target repo for project={ticket.project!r}; "
                       "set ticket.project to a directory under "
-                      f"AIFORGE_WORKTREE_ROOT ({root})")[:500]}
+                      f"AIFORGE_WORKTREE_ROOT ({root}), or point "
+                      "AIFORGE_PROJECT_ROUTES at a routing file (keyword rules "
+                      "and/or a default_project)")[:500]}
+
+
+def _inherits_project(ticket) -> bool:
+    """A child ticket shares its root's worktree, so it must run in the root's
+    repo — never route it on its own text when the root already has one."""
+    if not getattr(ticket, "parent_id", None):
+        return False
+    try:
+        from aiforge_core.runtime.workspace import _root_ticket
+        root = _root_ticket(ticket)
+    except Exception:  # noqa: BLE001
+        return True                     # unknown parent: leave it to the resolver
+    return root is not ticket and bool((root.project or "").strip())
+
+
+def _route_project(ticket) -> None:
+    """Pick ``ticket.project`` from the deployment's routing table when the
+    ticket arrived without one (see :mod:`aiforge_core.runtime.project_routes`).
+
+    Records the decision on the ticket (``metadata.project_route``), sets the
+    project so the workspace resolver and everything downstream use it, and
+    leaves a ``project_routed`` event saying why. No table, no hit and no
+    default: nothing changes and the run blocks exactly as before. Never raises.
+    """
+    if (getattr(ticket, "project", "") or "").strip() or _inherits_project(ticket):
+        return
+    try:
+        from aiforge_core.config import repo_map
+        from aiforge_core.runtime import project_routes
+        from aiforge_core.runtime.workspace import resolve_repo_dir
+        title, body = ticket.title or "", ticket.body or ""
+        decision = project_routes.route(title, body, repo_map.default_root())
+        if decision is None:
+            return
+        # A default is only a fallback: when the ticket itself names a repo
+        # directory (the resolver's text scan), that explicit signal wins.
+        if decision.reason == "default" and resolve_repo_dir("", f"{title}\n{body}"):
+            return
+        meta = decision.as_metadata()
+        tickets_mod.set_project(ticket.id, decision.project,
+                                metadata_patch={"project_route": meta})
+        ticket.project = decision.project
+        ticket.metadata = {**(ticket.metadata or {}), "project_route": meta}
+        why = (f"matched {', '.join(decision.matched)} (score {decision.score})"
+               if decision.matched else "no rule matched; default_project")
+        also = (f"; related: {', '.join(decision.also)}" if decision.also else "")
+        tickets_mod.add_event(ticket.id, "adk_runner", "project_routed",
+                              f"Routed to {decision.project}: {why}{also}", meta)
+        log.info("ticket=%s project routed -> %s (%s)", ticket.identifier,
+                 decision.project, why)
+    except Exception as exc:  # noqa: BLE001 — routing must never kill a run
+        log.warning("ticket=%s project routing skipped: %s",
+                    getattr(ticket, "identifier", "?"), exc)
 
 
 def _write_spec_scaffold(ticket, worktree: str) -> None:
@@ -329,6 +385,7 @@ def _run_claimed_ticket(ticket) -> None:
         if _clarify_parked(ticket):
             return
         _probe_local_lm(ticket)
+        _route_project(ticket)
         worktree, prior_env = _setup_ticket_workspace(ticket)
         if not worktree:
             tickets_mod.update_status(ticket.id, "blocked", role="adk_runner",

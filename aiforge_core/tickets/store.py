@@ -419,6 +419,16 @@ def patch_fields(ticket_id: int, *, fields: dict | None = None,
     return Ticket.from_row(row) if row else None
 
 
+def set_project(ticket_id: int, project: str,
+                metadata_patch: dict | None = None) -> Ticket | None:
+    """Set the ticket's target project (+ shallow metadata merge). Used by the
+    runner when it routes a ticket that arrived without one. Kept separate from
+    :func:`patch_fields` so the API's PATCH whitelist stays as it is."""
+    row = get_backend().patch_fields(
+        ticket_id, fields={"project": project}, metadata_patch=metadata_patch)
+    return Ticket.from_row(row) if row else None
+
+
 def append_body(ticket_id: int, extra: str) -> Ticket | None:
     """Append text to a ticket body (used to fold in chat clarifications)."""
     row = get_backend().append_body(ticket_id, extra)

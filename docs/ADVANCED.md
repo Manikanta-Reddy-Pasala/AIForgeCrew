@@ -201,6 +201,7 @@ and is never written to — the environment wins. Catalogue: `.env.example`.
 | `AIFORGE_CONFIG_DIR` | `~/.aiforge` | state, settings, credentials (host side) |
 | `AIFORGE_REPOS_DIR` | `~/.aiforge/repos` | project root (same as `--repos`) |
 | `AIFORGE_WORKSPACE_DIR` | — | clamps the chat agent's file scope |
+| `AIFORGE_PROJECT_ROUTES` | `~/.aiforge/project_routes.yaml` if present | routing file that picks the repo for a ticket with no project ([PROJECT_ROUTES.md](PROJECT_ROUTES.md)); `off` disables |
 | `AIFORGE_APT_MIRROR` | archive.ubuntu.com | Ubuntu mirror (e.g. Artifactory's ubuntu remote) for the box's apt. Passed as the `APT_MIRROR` build arg **and** re-applied at every start, so the agent's own `apt-get` uses it too |
 | `AIFORGE_BASE_REGISTRY` | Docker Hub | prefix for the `ubuntu:24.04` base image (`BASE_REGISTRY` build arg) |
 | `AIFORGE_EGRESS_ALLOW_HOSTS` | — | CSV allowlist; in the sandbox (default) it SEEDS the network allowlist on first start (with the package registries, model hosts and configured integrations), after that Settings owns it |
@@ -556,6 +557,7 @@ AIFORGE_TOOL_POLICY              e.g. "run_command=ask,file_write=deny"
 AIFORGE_EGRESS_ALLOW_HOSTS       CSV; seeds the sandbox's network allowlist on first start
 AIFORGE_CAVE_MODE                1 = lean context for small local models
 AIFORGE_PARALLEL_SUBTASKS(_MAX)  pipeline fan-out (default on, 4)
+AIFORGE_PROJECT_ROUTES           routing file for tickets with no project (docs/PROJECT_ROUTES.md)
 AIFORGE_ARTIFACT_MERGE=0         turn off the duplicate-merge sweep
 AIFORGE_API_TOKEN                required to bind off loopback
 JIRA_BASE_URL / JIRA_TOKEN       Jira (also in UI → Settings → Integrations)
