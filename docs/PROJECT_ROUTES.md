@@ -24,6 +24,7 @@ file is re-read when it changes; no restart is needed for edits.
 
 ```yaml
 default_project: web-app      # optional: used when nothing matches, or on a tie
+default_also: [billing-api]   # optional: related repos when the default is used
 min_score: 1                  # optional: a lower score counts as no match
 rules:
   - project: web-app          # one directory name under the worktree root
@@ -68,7 +69,7 @@ read, so the summary can call out follow-up work in them.
 ## Validation
 
 A file that cannot be read or parsed, or has the wrong shape (no `rules` list,
-a bad `default_project`, a non-positive `min_score`, nothing usable), logs a
+a bad `default_project` or `default_also`, a non-positive `min_score`, nothing usable), logs a
 warning and turns routing off; it never stops the runner. A single bad rule (a
 project that is not a plain directory name, no keywords or prefixes) is skipped
 with a warning and the other rules still apply.

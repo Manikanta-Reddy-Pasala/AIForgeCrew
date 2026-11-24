@@ -16,6 +16,7 @@ Where the table comes from (first that is set wins):
 File format (YAML shown; JSON with the same shape works too)::
 
     default_project: web-app          # optional; used on no hit or a tie
+    default_also: [billing-api]       # optional; related repos for the default
     min_score: 1                      # optional; hits below it count as none
     rules:
       - project: web-app              # a directory under the worktree root
@@ -86,6 +87,7 @@ class RouteRule:
 class RouteConfig:
     rules: tuple[RouteRule, ...]
     default_project: str | None = None
+    default_also: tuple[str, ...] = ()
     min_score: int = 1
     source: str = ""
 
@@ -175,9 +177,8 @@ def choose_project(config: RouteConfig, title: str, body: str,
 
     default = config.default_project
     if default and _project_exists(root, default):
-        rule = next((r for r in config.rules if r.project == default), None)
-        also = _existing(root, rule.also, default) if rule else ()
-        return RouteDecision(default, also, (), 0, "default")
+        return RouteDecision(default, _existing(root, config.default_also, default),
+                             (), 0, "default")
     if default:
         log.warning("project_routes: default_project %r is not under %s",
                     default, root)
@@ -270,12 +271,18 @@ def parse_config(data: Any, source: str = "") -> RouteConfig:
             default = _dir_name(default, "default_project")
         except ValueError as exc:
             raise RouteConfigError(str(exc)) from exc
+    try:
+        default_also = tuple(_dir_name(a, "default_also entry")
+                             for a in _str_list(data.get("default_also"),
+                                                "default_also"))
+    except ValueError as exc:
+        raise RouteConfigError(str(exc)) from exc
     min_score = data.get("min_score", 1)
     if isinstance(min_score, bool) or not isinstance(min_score, int) or min_score < 1:
         raise RouteConfigError("min_score must be a positive integer")
     if not rules and not default:
         raise RouteConfigError("no usable rules and no default_project")
-    return RouteConfig(tuple(rules), default, min_score, source)
+    return RouteConfig(tuple(rules), default, default_also, min_score, source)
 
 
 def _read(path: Path) -> Any:

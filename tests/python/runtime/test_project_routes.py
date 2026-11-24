@@ -17,6 +17,7 @@ from aiforge_core.runtime.adk_runner import _orchestrate as orc
 
 ROUTES_YAML = """
 default_project: web-app
+default_also: [docs-site, not-cloned]
 rules:
   - project: web-app
     also: [billing-api, not-cloned]
@@ -112,7 +113,7 @@ def test_no_hit_uses_the_default_project(root):
     assert d.project == "web-app"
     assert d.reason == "default"
     assert d.matched == ()
-    assert d.also == ("billing-api",)          # the default's own rule's also
+    assert d.also == ("docs-site",)            # default_also, existing only
 
 
 def test_a_tie_between_projects_uses_the_default(root):
@@ -188,6 +189,7 @@ def test_yaml_and_json_files_both_load(routes_file):
     "rules: []\n",                                # nothing usable
     "default_project: ../escape\nrules: []\n",    # bad default
     "min_score: 0\ndefault_project: web-app\nrules: []\n",
+    "default_project: web-app\ndefault_also: [../x]\nrules: []\n",
 ])
 def test_a_bad_file_turns_routing_off_with_a_warning(routes_file, text, caplog):
     routes_file(text)
