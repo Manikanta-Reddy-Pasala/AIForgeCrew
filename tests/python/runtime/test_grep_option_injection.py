@@ -67,3 +67,21 @@ def test_codegraph_refuses_option_like_queries(monkeypatch):
     res = codegraph._run(["query", "--evil"], None)
     assert not res["ok"] and "may not start with '-'" in res["error"]
     assert not called
+
+
+def test_python_fallback_runs_in_a_child_with_a_time_limit(tree, monkeypatch):
+    """A catastrophic regex must not hold the server thread: the fallback is
+    a child process killed at the limit."""
+    (tree / "c.txt").write_text("a" * 40 + "!\n")
+    monkeypatch.setattr(_grep, "_FALLBACK_TIMEOUT_S", 2)
+    import time
+    t0 = time.monotonic()
+    hits, _, err = _grep._python_grep_bounded(r"(a+)+$", str(tree), str(tree), None, 10)
+    assert time.monotonic() - t0 < 10
+    assert hits == [] and "took over" in err
+
+
+def test_python_fallback_in_the_child_finds_matches(tree):
+    hits, truncated, err = _grep._python_grep_bounded("world", str(tree), str(tree), None, 10)
+    assert not err and not truncated
+    assert hits == ["a.txt:1:hello --pre=x world"]

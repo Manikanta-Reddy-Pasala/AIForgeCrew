@@ -5,9 +5,7 @@ import os
 import subprocess
 
 from .._shell import _workspace_root
-
-_SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build",
-              "__pycache__", ".next", "target", ".gradle", ".idea"}
+from ._grep_walk import _SKIP_DIRS, _grep_file, _python_grep  # noqa: F401  (re-exported)
 
 
 def _matches_in(root: str, names, base: str, needle: str,
@@ -70,42 +68,37 @@ def _ripgrep(pattern: str, target: str, glob, limit: int) -> list[str] | None:
         return None
 
 
-def _grep_file(fp: str, rx, base: str, out: list[str], limit: int) -> bool:
-    """Append this file's hits; True when the overall limit is reached."""
-    try:
-        with open(fp, encoding="utf-8", errors="ignore") as fh:
-            for i, ln in enumerate(fh, 1):
-                if rx.search(ln):
-                    out.append(f"{os.path.relpath(fp, base)}:{i}:{ln.rstrip()[:200]}")
-                    if len(out) >= limit:
-                        return True
-    except Exception:  # noqa: BLE001
-        pass
-    return False
+#: Seconds the Python fallback may search. It runs the model's regex, and a
+#: pattern such as ``(a+)+$`` can backtrack for hours, so it runs in a child
+#: process that is killed at the limit (the server thread is never stuck).
+_FALLBACK_TIMEOUT_S = 60
 
 
-def _python_grep(pattern: str, target: str, base: str, glob,
-                 limit: int) -> tuple[list[str], bool, str]:
-    """``(matches, truncated, error)`` — the dependency-free fallback."""
-    import fnmatch as _fn
-    import re as _re2
+def _python_grep_bounded(pattern: str, target: str, base: str, glob,
+                         limit: int) -> tuple[list[str], bool, str]:
+    """:func:`_python_grep` in a child Python, killed after
+    :data:`_FALLBACK_TIMEOUT_S` seconds."""
+    import json
+    import sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    code = ("import importlib.util, json, sys\n"
+            "spec = importlib.util.spec_from_file_location('w', sys.argv[1])\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+            "print(json.dumps(mod._python_grep(*json.loads(sys.stdin.read()))))\n")
     try:
-        rx = _re2.compile(pattern, _re2.IGNORECASE)
-    except _re2.error as e:
-        return [], False, f"bad regex: {e}"
-    out: list[str] = []
-    for root, dirs, files in os.walk(target):
-        dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
-        for f in files:
-            if os.path.islink(os.path.join(root, f)):
-                continue        # like rg: a symlink may point anywhere
-            # fnmatch handles *.py, test_*, *_spec.ts etc. (the old
-            # endswith(glob.lstrip("*")) only matched suffix globs).
-            if glob and not _fn.fnmatch(f, glob):
-                continue
-            if _grep_file(os.path.join(root, f), rx, base, out, limit):
-                return out, True, ""
-    return out, False, ""
+        p = subprocess.run(
+            [sys.executable, "-I", "-c", code, os.path.join(here, "_grep_walk.py")],
+            input=json.dumps([pattern, target, base, glob, limit]),
+            capture_output=True, text=True, timeout=_FALLBACK_TIMEOUT_S)
+        matches, truncated, error = json.loads(p.stdout)
+        return matches, truncated, error
+    except subprocess.TimeoutExpired:
+        return [], False, (f"the search took over {_FALLBACK_TIMEOUT_S}s (a regex that "
+                           "backtracks, or a huge tree): use a simpler pattern or a "
+                           "narrower path")
+    except (OSError, ValueError, TypeError) as exc:
+        return [], False, f"search failed: {exc}"
 
 
 def _t_grep(args: dict, cwd: str) -> dict:
@@ -123,7 +116,7 @@ def _t_grep(args: dict, cwd: str) -> dict:
     if lines is not None:
         return {"ok": True, "matches": lines, "note": note,
                 "truncated": len(lines) >= limit}
-    matches, truncated, error = _python_grep(pattern, target, base, glob, limit)
+    matches, truncated, error = _python_grep_bounded(pattern, target, base, glob, limit)
     if error:
         return {"ok": False, "error": error}
     return {"ok": True, "matches": matches, "note": note,
