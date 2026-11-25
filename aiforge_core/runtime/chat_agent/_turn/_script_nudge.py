@@ -29,8 +29,9 @@ EVERY = 5
 NOTE = (
     "[harness — not the user] {n} single reads in a row, each one a full step "
     "that re-reads this whole conversation. Your next step must be ONE "
-    "run_script call that makes all the reads you still need (t.grep, "
-    "t.read_lines, t.file_read, t.find) and prints only the lines that matter. "
+    "run_script call that makes all the reads you still need (lib.symbol, "
+    "lib.method, lib.callers, lib.tests_for, open(), t.grep) and prints only the "
+    "lines that matter. "
     "Do not call grep, read_lines, file_read or find directly in your next step.")
 
 

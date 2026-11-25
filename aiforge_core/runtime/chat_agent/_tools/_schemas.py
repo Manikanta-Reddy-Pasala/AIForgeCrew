@@ -102,11 +102,15 @@ CATALOG: dict = {
         "start, end), t.file_read(path, symbol), t.find(name), t.git_log(path, "
         "limit), t.git_diff(path), t.code_search(query), t.codegraph_callers("
         "symbol), t.memory_lookup(query); each returns the tool's result (a dict; "
-        "r.text or text(r) gives its text). No writing, no shell, no classes: edit and run "
-        "commands with their own tools. Example: "
-        "hits = text(t.grep('def parse_', 'src')); "
-        "for path in sorted({l.split(':')[0] for l in hits.splitlines()})[:5]: "
-        "src = open(path).read(); print(path, src.count('raise '))",
+        "r.text or text(r) gives its text). Code helpers for Java, Kotlin, Python, "
+        "Rust, Go, TS/JS, C/C++, C#: lib.symbol(name, path) -> where it is defined, "
+        "lib.method(file, name) -> its whole body numbered, lib.callers(name, path), "
+        "lib.outline(file), lib.tests_for(file), lib.show(file, start, end). No "
+        "writing, no shell, no classes: edit and run commands with their own "
+        "tools. Example: "
+        "for f, n, _ in lib.symbol('incomeAmount', 'src'): "
+        "print(lib.method(f, 'incomeAmount')); print(lib.tests_for(f)); "
+        "print(lib.callers('incomeAmount', 'src')[:10])",
         {"code": "s"}, ("code",)),
     "read_lines": ("Read a line range from a file. Several parts of one file: "
                    "pass ranges [[start, end], …] to read them in ONE call. "

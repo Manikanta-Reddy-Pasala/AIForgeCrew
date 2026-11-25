@@ -558,6 +558,14 @@ def _main():
     # OS layer on its own)
     safe.setdefault("open", script_open)
     safe.setdefault("__import__", script_import)
+    if req.get("lib"):
+        # the helper library: our own code, run on the script's names
+        lib_g = dict(names, __builtins__=safe, __name__="lib", posixpath=posixpath,
+                     Result=Result)
+        exec(compile(req["lib"], "<lib>", "exec"), lib_g)
+        names["lib"] = ns(**{k: v for k, v in lib_g.items()
+                             if callable(v) and not k.startswith("_")
+                             and k not in names and k not in ("posixpath", "Result")})
     g = dict(names, __builtins__=safe, __name__="__script__")
     code = compile(req["code"], "<script>", "exec")
     sys.stdout = sys.stderr = buf
@@ -567,8 +575,12 @@ def _main():
     except SystemExit:
         raise
     except BaseException as exc:
-        tb = [f for f in traceback.extract_tb(exc.__traceback__) if f.filename == "<script>"]
-        where = (" (line %d)" % tb[-1].lineno) if tb else ""
+        tb = [f for f in traceback.extract_tb(exc.__traceback__)
+              if f.filename in ("<script>", "<lib>")]
+        where = ""
+        if tb:
+            where = (" (line %d)" % tb[-1].lineno if tb[-1].filename == "<script>"
+                     else " (in lib, line %d)" % tb[-1].lineno)
         if isinstance(exc, Stopped):
             status = {"ok": False, "error": str(exc)[:2000]}
         else:
@@ -941,6 +953,16 @@ def _talk(proc, cwd: str) -> tuple[dict | None, str | None, list[dict]]:
             deadline = time.monotonic() + _GRACE_S
 
 
+def _lib_source() -> str:
+    """script_lib.py's source, sent to the child as ``lib`` ("" if missing)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "script_lib.py")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
 def _t_run_script(args: dict, cwd: str) -> dict:
     if _mode() in ("", "0", "false", "no", "off"):
         return _fail("run_script is turned off (AIFORGE_CHAT_CODE_MODE=off): "
@@ -966,6 +988,7 @@ def _t_run_script(args: dict, cwd: str) -> dict:
         if _send(proc, {
             "code": code, "tools": {k: list(v) for k, v in SCRIPT_TOOLS.items()},
             "builtins": list(SAFE_BUILTINS), "cap": out_chars() + 1,
+            "lib": _lib_source(),
             "sandbox": kind, "sandbox_optional": optional, "cpu_s": wall_s() + 5,
         }, 10):
             done, error, calls = _talk(proc, cwd)

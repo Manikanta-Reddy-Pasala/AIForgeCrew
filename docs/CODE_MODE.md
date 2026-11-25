@@ -76,6 +76,17 @@ Code: `chat_agent/_tools/_script.py`, tests `tests/python/runtime/test_run_scrip
   `t.find`, `t.git_*`, `t.code_search`, `t.codegraph_*`, `t.memory_lookup`,
   `t.skill_search`. `text(r)` gives a result's text. There is no shell and no
   write tool.
+- Plain Python for reading: `import re`/`json`/`collections`/`itertools`/
+  `math`/`os`, `open(path)` (read-only, through file_read), `os.walk`,
+  `os.listdir`, `os.path`. Results read as attributes (`r.text`).
+- `lib`: tested code helpers per language (Java, Kotlin, Python, Rust, Go,
+  TS/JS, C/C++, C#, ...): `lib.symbol(name, path)` where it is defined,
+  `lib.method(file, name)` its whole body (brace or indent matched, strings
+  and comments skipped, annotations kept), `lib.callers(name, path)`,
+  `lib.outline(file)`, `lib.tests_for(file)`, `lib.show(file, a, b)`. The
+  source is `_tools/script_lib.py`: plain Python on the script's own names,
+  sent to the child and run there, so it reads only through the tools. Other
+  parts of AIForge can reuse the same helpers.
 - A child process runs the script. Each tool call goes over JSON lines on
   stdio back to the parent and runs through `_invoke_tool`, only when the tool
   policy allows it outright and no PreToolUse hook watches it.
