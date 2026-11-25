@@ -100,6 +100,9 @@ _READONLY_ALWAYS_ALLOW = {
     "session_actions",
     # Read a .pptx / list saved deck templates; write nothing.
     "pptx_read", "pptx_templates",
+    # A read-only script: each tool it calls is checked again on its own and
+    # runs only when that call is ALLOW (chat_agent/_tools/_script.py).
+    "run_script",
 }
 
 _DEFAULT_ASK = {"confluence_create", "confluence_update",

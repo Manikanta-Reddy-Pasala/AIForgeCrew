@@ -1208,6 +1208,8 @@ def _post_tool(st, name, args, result, cwd, sig, n, _long_chain_help, _bundle):
     _notes = []
     if seen:
         _notes.append(seen[1])
+    if name == "run_script" and isinstance(result, dict):
+        st.script_reads = int(result.get("n_calls") or 0)
     try:
         from ._probe_guard import note as _probe_note
         _probe = _probe_note(st, name, args)

@@ -580,6 +580,14 @@ GOAL_LOOP_RULE = (
     "round must change something or measure something.")
 
 
+#: Added when run_script is offered (AIFORGE_CHAT_CODE_MODE).
+CODE_MODE_RULE = (
+    "READ SCRIPTS: when you need more than one read — several files, a grep "
+    "then the files it names, the callers of a function — write ONE run_script "
+    "that makes those reads and prints only the lines you need, instead of one "
+    "read per step. Edits, tests and other commands stay their own tools.")
+
+
 #: Added to the system prompt only when the model is driven through the
 #: tool-calling API, where one reply can carry several calls.
 BATCH_READS_RULE = (

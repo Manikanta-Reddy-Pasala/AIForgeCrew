@@ -93,6 +93,22 @@ CATALOG: dict = {
              "line, default 0) for limit lines (default 2000). Use this for "
              "every file read — not cat, sed, head or python.",
              {"path": "s", "offset": "i", "limit": "i"}, ("path",)),
+    "run_script": (
+        "Run a short read-only Python script that calls the read tools as "
+        "functions, so several reads (or reads that depend on each other) "
+        "take ONE step. Only what it print()s comes back. Tools: "
+        "t.grep(pattern, path), t.read_lines(path, start, end), "
+        "t.file_read(path, symbol), t.read_files(paths), t.list_dir(path), "
+        "t.find(name), t.git_log(path, limit), t.git_diff(path), "
+        "t.code_search(query), t.codegraph_callers(symbol), "
+        "t.memory_lookup(query), t.sh(cmd) for a read-only shell line. Each "
+        "returns the tool's result dict; text(r) gives its text. Imports: re, "
+        "json, collections, itertools, math, difflib, fnmatch, textwrap. No "
+        "file writes, no open(): edit with the edit tools. Example: "
+        "hits = text(t.grep('def parse_', 'src')); "
+        "for path in sorted({l.split(':')[0] for l in hits.splitlines()})[:5]: "
+        "print(path, text(t.grep('raise ', path))[:400])",
+        {"code": "s"}, ("code",)),
     "read_lines": ("Read a line range from a file. Several parts of one file: "
                    "pass ranges [[start, end], …] to read them in ONE call. "
                    "Read a whole function or 150+ lines at a time, not "
@@ -676,6 +692,11 @@ def filter_native(schemas: list[dict], *, mode: str = "act",
         from .._registry import _READONLY_TOOLS
         wanted &= set(_READONLY_TOOLS) | {"plan_progress", "tool_help"}
     keep |= wanted
+    from ._script import code_mode_on
+    if code_mode_on(native=True):
+        keep.add("run_script")
+    else:
+        keep.discard("run_script")
     out = [s for s in schemas if _schema_name(s) in keep]
     if not any(_schema_name(s) == "tool_help" for s in out):
         out.append(_TOOL_HELP)

@@ -11,6 +11,7 @@ reports, per run and in total:
   ``book`` (plan bookkeeping) or ``other``;
 * ``shell_read``: a read-only shell line (``cd D && grep x f | head``) that the
   loop does not batch today; it counts as a read below;
+* ``script``: a run_script call; ``script_calls`` counts the reads inside;
 * read runs: reads in a row with no write, command or other call between
   them. A run of k reads is at most k model calls today and could be one
   script call, so ``foldable`` = sum of (k - 1);
@@ -42,7 +43,11 @@ try:  # the loop's own lists, so the report matches what the loop batches
         ORDERED_FILE_CALLS,
         _readonly_command,
     )
+    from aiforge_core.runtime.chat_agent._readonly_shell import readonly_pipeline
 except Exception:  # noqa: BLE001 — still usable outside the repo
+    def readonly_pipeline(cmd) -> bool:
+        return False
+
     _BATCHABLE = frozenset({
         "file_read", "read_files", "read_lines", "list_dir", "find", "grep",
         "git_status", "git_diff", "git_log", "git_blame", "memory_lookup",
@@ -69,63 +74,12 @@ _COMMON = {
 }
 
 
-#: Programs that only read in every form a pipeline stage uses them in.
-_PIPE_READERS = frozenset({
-    "cat", "head", "tail", "grep", "egrep", "rg", "wc", "sort", "uniq", "cut",
-    "tr", "nl", "ls", "find", "awk", "sed", "javap", "jar", "unzip", "file",
-    "stat", "du", "diff", "cmp", "echo", "pwd", "which", "tree", "xargs",
-    "basename", "dirname", "readlink", "realpath", "column", "jq", "git",
-    "true", "test", "printf", "strings", "od", "hexdump", "md5sum", "sha256sum",
-})
-_STAGE_SPLIT = re.compile(r"\s*(?:\|\||&&|\||;)\s*")
-_HARMLESS_REDIRECT = re.compile(r"\s*\d?>&\d|\s*\d?>\s*/dev/null")
-_WRITE_FLAGS = re.compile(
-    r"(^|\s)(-i\b|--in-place|-exec|-execdir|-delete|-ok\b|-fprint|-o\b|--output)")
-
-
-def readonly_pipeline(cmd) -> bool:
-    """True for a shell line whose every stage only reads: ``cd DIR && grep
-    -n x f | head``, ``git diff --stat 2>&1``, ``jar tf a.jar | grep Foo``.
-    Wider than the loop's ``_readonly_command`` (one program, no pipe): these
-    are the reads the loop runs one model call at a time today."""
-    if not isinstance(cmd, str) or not cmd.strip():
-        return False
-    text = _HARMLESS_REDIRECT.sub(" ", cmd)
-    if any(ch in text for ch in "<>`") or "$(" in text or "\n" in text:
-        return False
-    for stage in _STAGE_SPLIT.split(text.strip()):
-        if not stage:
-            continue
-        try:
-            import shlex
-            argv = shlex.split(stage)
-        except ValueError:
-            return False
-        while argv and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
-            argv = argv[1:]  # VAR=value prefix
-        if argv and argv[0] == "timeout":
-            argv = [a for a in argv[1:] if not re.match(r"^-|^\d+[smh]?$", a)]
-        if not argv:
-            continue
-        prog = argv[0].rsplit("/", 1)[-1]
-        if prog in ("cd", "echo", "true"):
-            continue
-        if prog not in _PIPE_READERS or _WRITE_FLAGS.search(" " + stage):
-            return False
-        if prog == "git" and not _readonly_command(stage):
-            return False
-        if prog == "jar" and not (len(argv) > 1 and argv[1].startswith("t")):
-            return False
-        if prog == "unzip" and "-l" not in argv and "-p" not in argv:
-            return False
-        if prog == "xargs" and (len(argv) < 2 or argv[1] not in _PIPE_READERS):
-            return False
-    return True
-
-
 def kind_of(name: str, args) -> str:
-    """read / shell_read / write / cmd / book / other for one tool call.
-    ``shell_read`` is a read-only shell line the loop does not batch."""
+    """read / shell_read / script / write / cmd / book / other for one tool
+    call. ``shell_read`` is a read-only shell line the loop does not batch;
+    ``script`` is a run_script call (its reads are counted in script_calls)."""
+    if name == "run_script":
+        return "script"
     if name in BOOKKEEPING:
         return "book"
     if name in WRITE_CALLS:
@@ -165,8 +119,9 @@ def turn_stats(turn: dict) -> dict:
     """Counts for one traced turn."""
     known = _tokens(turn.get("prompt") or "")  # what the model was told
     seen_in_results: set[str] = set()
-    kinds = {"read": 0, "shell_read": 0, "write": 0, "cmd": 0, "book": 0,
-             "other": 0}
+    kinds = {"read": 0, "shell_read": 0, "script": 0, "write": 0, "cmd": 0,
+             "book": 0, "other": 0}
+    script_calls = 0
     runs: list[int] = []
     cur = 0
     dependent = 0
@@ -179,7 +134,9 @@ def turn_stats(turn: dict) -> dict:
         kind = kind_of(name, args)
         kinds[kind] += 1
         arg_tokens = _tokens(args)
-        if kind in ("read", "shell_read"):
+        if kind == "script" and isinstance(step.get("result"), dict):
+            script_calls += int(step["result"].get("n_calls") or 0)
+        if kind in ("read", "shell_read", "script"):
             cur += 1
             new = arg_tokens - known
             if new & seen_in_results:
@@ -201,6 +158,7 @@ def turn_stats(turn: dict) -> dict:
         "foldable": sum(k - 1 for k in runs),
         "dependent_reads": dependent,
         "read_chars": read_chars,
+        "script_calls": script_calls,
     }
 
 
@@ -249,7 +207,8 @@ def run_stats(run_dir: str) -> dict | None:
     return total
 
 
-_COLS = ("tools", "llm", "read", "shell_read", "write", "cmd", "book", "other", "read_runs",
+_COLS = ("tools", "llm", "read", "shell_read", "script", "script_calls",
+         "write", "cmd", "book", "other", "read_runs",
          "longest_run", "foldable", "dependent_reads", "read_chars")
 
 

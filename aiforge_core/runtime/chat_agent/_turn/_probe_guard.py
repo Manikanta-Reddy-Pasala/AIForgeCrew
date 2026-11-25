@@ -269,9 +269,16 @@ def note(st, name: str, args) -> str:
         return _shell_streak_note(st, edits, what="test runs")
     if _watching(st, name, args):
         return ""                      # waiting on a long job: not probing, no count
-    if name in _READS:
-        st.read_streak = getattr(st, "read_streak", 0) + 1
-        if edits and st.read_streak % READS_EVERY == 0:
+    if name in _READS or name == "run_script":
+        # A read script counts each read it made (st.script_reads, set by the
+        # loop from the result), so reading in scripts does not dodge this.
+        before = getattr(st, "read_streak", 0)
+        weight = 1
+        if name == "run_script":
+            weight = max(1, int(getattr(st, "script_reads", 0) or 0))
+            st.script_reads = 0
+        st.read_streak = before + weight
+        if edits and st.read_streak // READS_EVERY > before // READS_EVERY:
             # sqlglot acc1: 117 reads between edits. The note said "run the
             # tests", the tests were already red, and the model read again.
             # Once a test has failed, the next step can only edit.

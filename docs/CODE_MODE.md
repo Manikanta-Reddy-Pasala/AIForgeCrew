@@ -1,6 +1,7 @@
 # Fewer model calls per chat turn: batching and a script tool
 
-Status: design. Phase 0 (measurement) done; nothing in the loop has changed.
+Status: Phase 0 measured. Phase 1a dropped (see below). Phase 1b (`run_script`)
+built, off by default (`AIFORGE_CHAT_CODE_MODE=off`); bench pending.
 
 ## Problem
 
@@ -49,7 +50,15 @@ The share varies by job: foldable is 9% on pcb-aging and 71% on pcb-misincome.
 
 One change at a time, each benched against main on nuc with new tags.
 
-### Phase 1a: widen batching (small, no new tool)
+### Phase 1a: widen batching (dropped)
+
+Dropped before building: the system prompt has asked for several reads per
+reply since `BATCH_READS_RULE` was added, and the model still sent one call per
+reply in 1,016 of 1,018 benchmark replies. Wider batching only helps when a
+reply carries several calls, so it would rarely run. The read-only shell check
+it needed (`chat_agent/_readonly_shell.py`) is used by `run_script`'s `t.sh`.
+
+Original plan:
 
 - Read-only shell pipelines count as batchable reads
   (`readonly_pipeline` in the analyzer: every stage is a known read program,
@@ -58,7 +67,9 @@ One change at a time, each benched against main on nuc with new tags.
   read in one reply.
 - Pass: model calls drop by 15% or more, score holds on every job.
 
-### Phase 1b: a `run_script` tool for reads only
+### Phase 1b: a `run_script` tool for reads only (built)
+
+Code: `chat_agent/_tools/_script.py`, tests `tests/python/runtime/test_run_script.py`.
 
 - The model writes short Python; tools are functions on `t`
   (`t.grep`, `t.read_lines`, `t.git_log`, `t.sh` for read-only lines,
@@ -68,8 +79,15 @@ One change at a time, each benched against main on nuc with new tags.
   scope, approval, hooks and trace all still apply.
 - Only what the script prints comes back (capped near 8K chars).
 - Limits: 30 inner calls, 60 s, a deadline check between calls.
-- Guards count inner calls: the probe guard counts inner reads, and
-  `context_seen`, evidence and done checks record the files read.
+- The probe guard counts every read a script made toward its read streak.
+  A script's reads are not marked as already seen, so the duplicate-read
+  guard never skips a later direct read of a file the script only printed
+  part of.
+- Read-only by construction: no `open`/`exec`/`eval`, no dunder or frame
+  attributes, imports from pure modules only (checked on the syntax tree and
+  again by the child's builtins), `RLIMIT_FSIZE` 0, an environment with no
+  secrets. This stops mistakes, not hostile code; under `AIFORGE_SANDBOX` the
+  box is the boundary.
 - Off by default: `AIFORGE_CHAT_CODE_MODE=off|auto|on`; `auto` only with native
   tool calling. No model names in code.
 - Pass: calls and tokens in each drop by 30% or more against Phase 1a, and
@@ -79,6 +97,15 @@ One change at a time, each benched against main on nuc with new tags.
 
 Writes inside scripts (the same edit across N files) wait until Phase 1b has
 been measured.
+
+## Settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AIFORGE_CHAT_CODE_MODE` | `off` | `on`, or `auto` (only with native tool calling) offers `run_script` |
+| `AIFORGE_CHAT_SCRIPT_MAX_CALLS` | 30 | tool calls per script |
+| `AIFORGE_CHAT_SCRIPT_WALL_S` | 60 | seconds per script, tool calls included |
+| `AIFORGE_CHAT_SCRIPT_OUT_CHARS` | 8000 | printed characters returned |
 
 ## Re-running Phase 0
 
