@@ -15,12 +15,13 @@ Two layers keep a script to reading:
    refuses to run, unless the whole AIForge box is the sandbox
    (``AIFORGE_SANDBOX=1``) or the operator turned the check off
    (``AIFORGE_CHAT_SCRIPT_SANDBOX=off``).
-2. **The language.** No ``import``, no classes, no ``open``/``exec``/``eval``/
-   ``getattr``, no name or attribute starting with ``_``, no frame attributes,
-   no ``.format``. ``re``, ``json``, ``collections``, ``itertools`` and
-   ``math`` are given ready-made; the first three as namespaces holding only
-   functions and types, because a module leads to ``sys`` through its own
-   attributes.
+2. **The language.** Plain Python for reading: ``import re`` / ``json`` /
+   ``collections`` / ``itertools`` / ``math`` / ``os`` gives ready-made
+   namespaces (functions and types only; a real module leads to ``sys``
+   through its own attributes), ``open(path)`` reads a file through the
+   file_read tool, ``os.listdir`` / ``os.path.exists`` go through list_dir.
+   No other import, no classes, no ``exec``/``eval``/``getattr``, no name or
+   attribute starting with ``_``, no frame attributes, no ``.format``.
 
 Every ``t.<tool>`` call goes back to this process over the child's
 stdin/stdout and runs through ``_invoke_tool``, as a direct call does. Only the
@@ -72,10 +73,13 @@ SCRIPT_TOOLS: dict[str, tuple[str, ...]] = {
     "skill_search": ("query",),
 }
 
+#: What `import` may name: each maps to a ready-made namespace in the child.
+PROVIDED_MODULES = frozenset({"re", "json", "collections", "itertools", "math", "os"})
+
 #: Names a script may not use at all (most are not given to it anyway; naming
 #: them here turns a NameError into a clear message before anything runs).
 BANNED_NAMES = frozenset({
-    "open", "exec", "eval", "compile", "globals", "locals", "vars", "getattr",
+    "exec", "eval", "compile", "globals", "locals", "vars", "getattr",
     "setattr", "delattr", "hasattr", "input", "breakpoint", "help",
     "memoryview", "exit", "quit", "dir", "type", "object", "super",
     "classmethod", "staticmethod", "property",
@@ -99,6 +103,8 @@ SAFE_BUILTINS = (
     "slice", "sorted", "str", "sum", "tuple", "zip",
     "Exception", "ValueError", "KeyError", "IndexError", "TypeError",
     "StopIteration", "RuntimeError", "LookupError", "ZeroDivisionError",
+    "OSError", "FileNotFoundError", "PermissionError", "IsADirectoryError",
+    "AttributeError", "ImportError",
 )
 
 #: Most results a script may ask one tool call for.
@@ -178,9 +184,17 @@ def check_script(code: str) -> str | None:
         return f"syntax error line {exc.lineno}: {exc.msg}"
     for node in ast.walk(tree):
         line = getattr(node, "lineno", "?")
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            return (f"line {line}: no imports in a script; re, json, collections, "
-                    "itertools and math are already there")
+        if isinstance(node, ast.Import):
+            bad = [a.name for a in node.names
+                   if a.name.split(".")[0] not in PROVIDED_MODULES]
+            if bad:
+                return (f"line {line}: import {bad[0]} is not available in a script; "
+                        f"you can import {', '.join(sorted(PROVIDED_MODULES))}, read "
+                        "files with open(path) and call the t.* tools")
+        if isinstance(node, ast.ImportFrom) and (
+                node.level or (node.module or "").split(".")[0] not in PROVIDED_MODULES):
+            return (f"line {line}: from {node.module} import ... is not available; "
+                    f"you can import {', '.join(sorted(PROVIDED_MODULES))}")
         if isinstance(node, ast.ClassDef):
             return f"line {line}: no classes in a script; use dicts and functions"
         if isinstance(node, getattr(ast, "Match", ())):
@@ -395,6 +409,61 @@ def _main():
 
     buf = Capped()
     ns = types.SimpleNamespace
+    import posixpath
+
+    def read_text(path):
+        try:
+            got = t.file_read(path=str(path), full=True)
+        except Refused as exc:
+            raise PermissionError(str(exc))
+        if not isinstance(got, dict):
+            raise OSError("could not read %s" % path)
+        if got.get("is_dir"):
+            raise IsADirectoryError(str(path))
+        if got.get("ok") is False:
+            raise FileNotFoundError(str(got.get("error") or path))
+        if "content" in got:
+            return got["content"]
+        return text(got)
+
+    def script_open(path, mode="r", *args, **kwargs):
+        """Read-only open(): the file is read through the file_read tool."""
+        if any(ch in str(mode) for ch in "wax+"):
+            raise PermissionError("a script cannot write files; make edits with "
+                                  "the edit tools after the script")
+        import io
+        data = read_text(path)
+        return io.BytesIO(data.encode("utf-8")) if "b" in str(mode) else io.StringIO(data)
+
+    def listdir(path="."):
+        try:
+            got = t.list_dir(path=str(path))
+        except Refused as exc:
+            raise PermissionError(str(exc))
+        if not isinstance(got, dict) or got.get("ok") is False:
+            raise FileNotFoundError(str((got or {}).get("error") or path))
+        return [str(e).rstrip("/") for e in got.get("entries") or []]
+
+    def entry(path):
+        parent, name = posixpath.split(posixpath.normpath(str(path)))
+        try:
+            entries = t.list_dir(path=parent or ".").get("entries") or []
+        except Exception:
+            return None
+        for e in entries:
+            if str(e).rstrip("/") == name:
+                return "dir" if str(e).endswith("/") else "file"
+        return None
+
+    os_ns = ns(
+        path=ns(join=posixpath.join, basename=posixpath.basename,
+                dirname=posixpath.dirname, splitext=posixpath.splitext,
+                normpath=posixpath.normpath, isabs=posixpath.isabs,
+                split=posixpath.split, relpath=posixpath.relpath,
+                exists=lambda p: entry(p) is not None,
+                isfile=lambda p: entry(p) == "file",
+                isdir=lambda p: entry(p) == "dir"),
+        listdir=listdir, getcwd=os.getcwd, sep="/", linesep="\n")
     names = {
         "t": t, "text": text, "math": math, "itertools": itertools,
         "re": ns(search=re.search, match=re.match, fullmatch=re.fullmatch,
@@ -407,8 +476,20 @@ def _main():
                           defaultdict=collections.defaultdict,
                           deque=collections.deque,
                           OrderedDict=collections.OrderedDict),
+        "os": os_ns,
     }
+
+    def script_import(name, globals=None, locals=None, fromlist=(), level=0):
+        root = name.split(".")[0]
+        if level or root not in names or root in ("t", "text"):
+            raise ImportError("import %s is not available in a script" % name)
+        return names[root]
+
     safe = {k: getattr(builtins, k) for k in req["builtins"]}
+    # (a test that hands the child the real ones keeps them: it checks the
+    # OS layer on its own)
+    safe.setdefault("open", script_open)
+    safe.setdefault("__import__", script_import)
     g = dict(names, __builtins__=safe, __name__="__script__")
     code = compile(req["code"], "<script>", "exec")
     sys.stdout = sys.stderr = buf

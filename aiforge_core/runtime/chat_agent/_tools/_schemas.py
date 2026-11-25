@@ -94,20 +94,19 @@ CATALOG: dict = {
              "every file read — not cat, sed, head or python.",
              {"path": "s", "offset": "i", "limit": "i"}, ("path",)),
     "run_script": (
-        "Run a short read-only Python script that calls the read tools as "
-        "functions, so several reads (or reads that depend on each other) "
-        "take ONE step. Only what it print()s comes back. Tools: "
-        "t.grep(pattern, path), t.read_lines(path, start, end), "
-        "t.file_read(path, symbol), t.read_files(paths), t.list_dir(path), "
-        "t.find(name), t.git_log(path, limit), t.git_diff(path), "
-        "t.git_blame(path), t.code_search(query), t.codegraph_callers(symbol), "
-        "t.memory_lookup(query). Each returns the tool's result dict; text(r) "
-        "gives its text. re, json, collections, itertools and math are "
-        "already there: no imports, no classes, no open(), no shell. Edit and "
-        "run commands with their own tools. Example: "
+        "Run a short read-only Python script, so several reads (or reads that "
+        "depend on each other) take ONE step. Only what it print()s comes back. "
+        "Write normal Python: import re, json, collections, itertools, math, os; "
+        "open(path) reads a file; os.listdir / os.path.exists work. The read "
+        "tools are functions too: t.grep(pattern, path), t.read_lines(path, "
+        "start, end), t.file_read(path, symbol), t.find(name), t.git_log(path, "
+        "limit), t.git_diff(path), t.code_search(query), t.codegraph_callers("
+        "symbol), t.memory_lookup(query); each returns the tool's result dict and "
+        "text(r) gives its text. No writing, no shell, no classes: edit and run "
+        "commands with their own tools. Example: "
         "hits = text(t.grep('def parse_', 'src')); "
         "for path in sorted({l.split(':')[0] for l in hits.splitlines()})[:5]: "
-        "print(path, text(t.grep('raise ', path))[:400])",
+        "src = open(path).read(); print(path, src.count('raise '))",
         {"code": "s"}, ("code",)),
     "read_lines": ("Read a line range from a file. Several parts of one file: "
                    "pass ranges [[start, end], …] to read them in ONE call. "

@@ -71,10 +71,9 @@ def repo(tmp_path, monkeypatch, sandbox_works):
     # imports of any kind (allowed modules led to os/sys)
     "import fnmatch\nfnmatch.os.mkdir('/tmp/x')",
     "import statistics",
-    "import json.tool as j",
-    "import re\nre.enum",
     "import functools",
-    "from collections import Counter",
+    "import subprocess as re",
+    "from pathlib import Path as p",
     "from . import x",
     # class bodies (a __setattr__ read __globals__ through update_wrapper)
     "class W:\n    def setattr(self, k, v):\n        pass",
@@ -90,7 +89,6 @@ def repo(tmp_path, monkeypatch, sandbox_works):
     "f'{text.__globals__}'",
     "getattr(t, 'grep')",
     "type(1)",
-    "open('x', 'w').write('y')",
     "eval('1')",
     "exec('1')",
     "__import__('os')",
@@ -111,6 +109,16 @@ def test_check_script_refuses_escapes(code):
     "try:\n    pass\nexcept Exception as _:\n    pass",
 ])
 def test_the_bare_underscore_placeholder_is_allowed(code):
+    assert check_script(code) is None
+
+
+@pytest.mark.parametrize("code", [
+    "import re, json, collections, itertools, math, os",
+    "from collections import Counter, defaultdict",
+    "import os.path",
+    "with open('a.py') as f:\n    src = f.read()",
+])
+def test_plain_python_reading_is_allowed(code):
     assert check_script(code) is None
 
 
@@ -308,6 +316,35 @@ def test_result_limits_are_clamped(repo, monkeypatch):
 def test_private_paths_ignore_case_on_macos(repo, monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
     assert _script._path_refusal("file_read", {"path": "/DEV/fd/3"}, str(repo))
+
+
+def test_scripts_read_like_normal_python(repo):
+    code = ("import re, os\n"
+            "from collections import Counter\n"
+            "with open('src/a.py') as f:\n"
+            "    src = f.read()\n"
+            "print(re.findall(r'def (\\w+)', src))\n"
+            "print(sorted(os.listdir('src')), os.path.exists('notes.txt'),\n"
+            "      os.path.isdir('src'), os.path.exists('nope.txt'))\n"
+            "print(Counter(open('notes.txt').read().split()).most_common(1))\n")
+    res = _t_run_script({"code": code}, str(repo))
+    assert res["ok"], res
+    assert "['parse_x', 'helper']" in res["output"]
+    assert "['a.py', 'b.py'] True True False" in res["output"]
+    assert "('line', 2)" in res["output"]
+    assert res["n_reads"] >= 5          # open() and os.* went through the tools
+
+
+@pytest.mark.parametrize("code,err", [
+    ("open('x.txt', 'w').write('y')", "cannot write"),
+    ("open('/proc/self/environ').read()", "private"),
+    ("import re\nre.enum", "AttributeError"),
+    ("import json.tool as j\nj.sys", "ImportError"),
+])
+def test_writes_private_reads_and_module_internals_fail_at_run_time(repo, code, err):
+    res = _t_run_script({"code": code}, str(repo))
+    assert not res["ok"] and err in res["error"], res
+    assert not (repo / "x.txt").exists()
 
 
 def test_there_is_no_shell_and_no_write_tool(repo):
