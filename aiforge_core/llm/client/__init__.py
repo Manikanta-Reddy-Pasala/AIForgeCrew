@@ -239,6 +239,36 @@ def complete_raw(role: str, messages: list[dict], *,
         extras=extras, timeout_s=timeout_s))
 
 
+def _output_cap(payload: bytes) -> int | None:
+    """``max_tokens`` for a native request that did not set one: the
+    ``max_output_tokens`` setting, cut so prompt + reply fit the context
+    window (vLLM refuses a request that cannot fit). None when sending it is
+    turned off (``AIFORGE_LLM_SEND_MAX_TOKENS=0``).
+
+    Without it the server's own default applies, and mlx_lm.server's is 512
+    tokens: every longer reply (a file write, a multi-edit, a run_script)
+    came back cut, often empty, and the loop went round asking again."""
+    import os as _os
+    if _os.environ.get("AIFORGE_LLM_SEND_MAX_TOKENS", "1").strip().lower() in (
+            "0", "false", "no", "off"):
+        return None
+    try:
+        from aiforge_core.config import runtime_settings as _rs
+        cap = int(_rs.get("max_output_tokens"))
+        window = int(_rs.get("context_window"))
+    except Exception:  # noqa: BLE001 — no settings: leave it to the server
+        return None
+    # chars/3 over-counts tokens on purpose: a reply cut a little short beats
+    # a request the server refuses outright.
+    room = window - len(payload) // 3 - 256
+    return max(1024, min(cap, room))
+
+
+def _rejects_max_tokens(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return "max_tokens" in text or "maximum context" in text or "context length" in text
+
+
 def _complete_raw_once(role: str, messages: list[dict], *,
                        tools: list | None = None,
                        tool_choice=None,
@@ -265,6 +295,11 @@ def _complete_raw_once(role: str, messages: list[dict], *,
     ep: Endpoint = resolve(role)
     messages = _with_language(role, messages)
     payload = _build_body(ep, messages, temperature, max_tokens, top_p, ex)
+    default_cap = None
+    if max_tokens is None:
+        default_cap = _output_cap(payload)
+        if default_cap is not None:
+            payload = _build_body(ep, messages, temperature, default_cap, top_p, ex)
     # The meter token, threaded exactly as `_try_post` does it. Without it the
     # tokens land machine-wide but on NO turn — and this is the DEFAULT chat
     # path (AIFORGE_CHAT_TOOL_PROTOCOL=native), so "how much did this message
@@ -276,8 +311,20 @@ def _complete_raw_once(role: str, messages: list[dict], *,
     import time as _time
     _t0 = _time.perf_counter()
     try:
-        body = _native_post(ep, messages, temperature, max_tokens, top_p, ex,
-                            payload, timeout_s, role, _meter_tok)
+        try:
+            body = _native_post(ep, messages, temperature, default_cap or max_tokens,
+                                top_p, ex, payload, timeout_s, role, _meter_tok)
+        except _LLMCancelled:
+            raise
+        except Exception as exc_cap:  # noqa: BLE001
+            if default_cap is None or not _rejects_max_tokens(exc_cap):
+                raise
+            # the server refused the cap we added: as before, without it
+            _log.info("server refused max_tokens=%s for %s — sending without it",
+                      default_cap, ep.model)
+            payload = _build_body(ep, messages, temperature, None, top_p, ex)
+            body = _native_post(ep, messages, temperature, None, top_p, ex,
+                                payload, timeout_s, role, _meter_tok)
     except _LLMCancelled:
         raise
     except Exception as exc:  # noqa: BLE001
