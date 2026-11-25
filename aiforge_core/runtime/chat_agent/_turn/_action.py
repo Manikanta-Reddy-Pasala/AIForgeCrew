@@ -1230,6 +1230,15 @@ def _post_tool(st, name, args, result, cwd, sig, n, _long_chain_help, _bundle):
         _probe = _probe_note(st, name, args)
     except Exception:  # noqa: BLE001 — a nudge never ends a turn
         _probe = ""
+    try:
+        from ._script_nudge import note as _script_note
+        _nudge = _script_note(st, name, args)
+    except Exception:  # noqa: BLE001 — a nudge never ends a turn
+        _nudge = ""
+    if _nudge and not _probe and not seen:
+        yield {"type": "thought", "role": "system",
+               "text": "↺ reads one per step — pointing the agent at run_script"}
+        _notes.append(_nudge)
     if _probe and not seen:          # one nudge per observation
         yield {"type": "thought", "role": "system",
                "text": ("↺ many reads and no edit or test — asking the agent to run the tests"
