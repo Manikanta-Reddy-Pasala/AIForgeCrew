@@ -70,3 +70,52 @@ def test_run_dir_reads_traces_result_and_grade(tmp_path, capsys):
 
 def test_no_traces_is_an_error(tmp_path):
     assert tcs.main([str(tmp_path)]) == 1
+
+
+def test_result_with_missing_counts_still_reports(tmp_path):
+    run = tmp_path / "job-y"
+    (run / "cfg" / "chat_traces").mkdir(parents=True)
+    (run / "cfg" / "chat_traces" / "session_1.jsonl").write_text(json.dumps(
+        {"prompt": "", "actions": [_tool("grep", {"pattern": "abcd"}, {})]}))
+    (run / "result.json").write_text(json.dumps(
+        {"usage": {"tokens_in": None}, "detail": [{"llm_requests": None}, "x"]}))
+    row = tcs.run_stats(str(run))
+    assert row["llm"] == 0 and row["tokens_in"] == 0
+
+
+def test_readonly_pipeline_accepts_read_lines_and_refuses_writes():
+    ok = [
+        "cd /r && grep -n foo src/a.rs | head -20",
+        "cd /r && git diff --stat 2>&1",
+        "jar tf lib.jar | grep Model",
+        "cd /r && sed -n '10,40p' a.java",
+        "find . -name '*.kt' 2>/dev/null | xargs grep -l Foo",
+        "cd /r && timeout 30 cat a.txt",
+    ]
+    bad = [
+        "cd /r && mvn -q test",
+        "sed -i 's/a/b/' f",
+        "cat a > b",
+        "cd /r && rm -rf target",
+        "find . -name x -delete",
+        "git checkout -- f",
+        "echo $(whoami)",
+        "sort -o out.txt in.txt",
+        "jar xf lib.jar",
+    ]
+    for c in ok:
+        assert tcs.readonly_pipeline(c), c
+    for c in bad:
+        assert not tcs.readonly_pipeline(c), c
+
+
+def test_shell_reads_join_read_runs():
+    turn = {"prompt": "", "actions": [
+        _tool("run_command", {"cmd": "cd /r && grep -rn Widget src | head"},
+              {"ok": True, "output": "src/ui/Widget.kt:3: class Widget"}),
+        _tool("run_command", {"cmd": "cd /r && cat src/ui/Widget.kt"}, {"ok": True}),
+        _tool("run_command", {"cmd": "cd /r && ./gradlew test"}, {"ok": True}),
+    ]}
+    s = tcs.turn_stats(turn)
+    assert s["shell_read"] == 2 and s["cmd"] == 1
+    assert s["foldable"] == 1 and s["dependent_reads"] == 1

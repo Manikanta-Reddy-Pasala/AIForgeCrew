@@ -9,6 +9,8 @@ reports, per run and in total:
 * each tool call's kind: ``read`` (a call the loop may batch, or a read-only
   shell command), ``write`` (a file edit), ``cmd`` (any other command),
   ``book`` (plan bookkeeping) or ``other``;
+* ``shell_read``: a read-only shell line (``cd D && grep x f | head``) that the
+  loop does not batch today; it counts as a read below;
 * read runs: reads in a row with no write, command or other call between
   them. A run of k reads is at most k model calls today and could be one
   script call, so ``foldable`` = sum of (k - 1);
@@ -67,15 +69,72 @@ _COMMON = {
 }
 
 
+#: Programs that only read in every form a pipeline stage uses them in.
+_PIPE_READERS = frozenset({
+    "cat", "head", "tail", "grep", "egrep", "rg", "wc", "sort", "uniq", "cut",
+    "tr", "nl", "ls", "find", "awk", "sed", "javap", "jar", "unzip", "file",
+    "stat", "du", "diff", "cmp", "echo", "pwd", "which", "tree", "xargs",
+    "basename", "dirname", "readlink", "realpath", "column", "jq", "git",
+    "true", "test", "printf", "strings", "od", "hexdump", "md5sum", "sha256sum",
+})
+_STAGE_SPLIT = re.compile(r"\s*(?:\|\||&&|\||;)\s*")
+_HARMLESS_REDIRECT = re.compile(r"\s*\d?>&\d|\s*\d?>\s*/dev/null")
+_WRITE_FLAGS = re.compile(
+    r"(^|\s)(-i\b|--in-place|-exec|-execdir|-delete|-ok\b|-fprint|-o\b|--output)")
+
+
+def readonly_pipeline(cmd) -> bool:
+    """True for a shell line whose every stage only reads: ``cd DIR && grep
+    -n x f | head``, ``git diff --stat 2>&1``, ``jar tf a.jar | grep Foo``.
+    Wider than the loop's ``_readonly_command`` (one program, no pipe): these
+    are the reads the loop runs one model call at a time today."""
+    if not isinstance(cmd, str) or not cmd.strip():
+        return False
+    text = _HARMLESS_REDIRECT.sub(" ", cmd)
+    if any(ch in text for ch in "<>`") or "$(" in text or "\n" in text:
+        return False
+    for stage in _STAGE_SPLIT.split(text.strip()):
+        if not stage:
+            continue
+        try:
+            import shlex
+            argv = shlex.split(stage)
+        except ValueError:
+            return False
+        while argv and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
+            argv = argv[1:]  # VAR=value prefix
+        if argv and argv[0] == "timeout":
+            argv = [a for a in argv[1:] if not re.match(r"^-|^\d+[smh]?$", a)]
+        if not argv:
+            continue
+        prog = argv[0].rsplit("/", 1)[-1]
+        if prog in ("cd", "echo", "true"):
+            continue
+        if prog not in _PIPE_READERS or _WRITE_FLAGS.search(" " + stage):
+            return False
+        if prog == "git" and not _readonly_command(stage):
+            return False
+        if prog == "jar" and not (len(argv) > 1 and argv[1].startswith("t")):
+            return False
+        if prog == "unzip" and "-l" not in argv and "-p" not in argv:
+            return False
+        if prog == "xargs" and (len(argv) < 2 or argv[1] not in _PIPE_READERS):
+            return False
+    return True
+
+
 def kind_of(name: str, args) -> str:
-    """read / write / cmd / book / other for one tool call."""
+    """read / shell_read / write / cmd / book / other for one tool call.
+    ``shell_read`` is a read-only shell line the loop does not batch."""
     if name in BOOKKEEPING:
         return "book"
     if name in WRITE_CALLS:
         return "write"
     if name == "run_command":
         cmd = args.get("cmd") if isinstance(args, dict) else None
-        return "read" if _readonly_command(cmd) else "cmd"
+        if _readonly_command(cmd):
+            return "read"
+        return "shell_read" if readonly_pipeline(cmd) else "cmd"
     if name in _BATCHABLE:
         return "read"
     return "other"
@@ -106,7 +165,8 @@ def turn_stats(turn: dict) -> dict:
     """Counts for one traced turn."""
     known = _tokens(turn.get("prompt") or "")  # what the model was told
     seen_in_results: set[str] = set()
-    kinds = {"read": 0, "write": 0, "cmd": 0, "book": 0, "other": 0}
+    kinds = {"read": 0, "shell_read": 0, "write": 0, "cmd": 0, "book": 0,
+             "other": 0}
     runs: list[int] = []
     cur = 0
     dependent = 0
@@ -119,7 +179,7 @@ def turn_stats(turn: dict) -> dict:
         kind = kind_of(name, args)
         kinds[kind] += 1
         arg_tokens = _tokens(args)
-        if kind == "read":
+        if kind in ("read", "shell_read"):
             cur += 1
             new = arg_tokens - known
             if new & seen_in_results:
@@ -175,8 +235,9 @@ def run_stats(run_dir: str) -> dict | None:
         try:
             with open(res, encoding="utf-8") as fh:
                 r = json.load(fh)
-            total["llm"] = sum(d.get("llm_requests", 0) for d in r.get("detail") or [])
-            total["tokens_in"] = (r.get("usage") or {}).get("tokens_in", 0)
+            total["llm"] = sum((d.get("llm_requests") or 0) for d in r.get("detail") or []
+                               if isinstance(d, dict))
+            total["tokens_in"] = (r.get("usage") or {}).get("tokens_in") or 0
         except (OSError, ValueError):
             pass
     grade = os.path.join(run_dir, "grade.txt")
@@ -188,7 +249,7 @@ def run_stats(run_dir: str) -> dict | None:
     return total
 
 
-_COLS = ("tools", "llm", "read", "write", "cmd", "book", "other", "read_runs",
+_COLS = ("tools", "llm", "read", "shell_read", "write", "cmd", "book", "other", "read_runs",
          "longest_run", "foldable", "dependent_reads", "read_chars")
 
 
@@ -209,9 +270,12 @@ def main(argv=None) -> int:
     print(f"TOTAL ({len(rows)} runs)\t\t" + "\t".join(
         str(tot.get(c, "")) for c in _COLS))
     if tot["tools"]:
-        print(f"reads {tot['read'] / tot['tools']:.0%} of calls; foldable "
+        reads = tot["read"] + tot["shell_read"]
+        print(f"reads {reads / tot['tools']:.0%} of calls (batchable today "
+              f"{tot['read'] / tot['tools']:.0%}, read-only shell "
+              f"{tot['shell_read'] / tot['tools']:.0%}); foldable "
               f"{tot['foldable'] / tot['tools']:.0%} of calls; dependent reads "
-              f"{tot['dependent_reads'] / max(1, tot['read']):.0%} of reads")
+              f"{tot['dependent_reads'] / max(1, reads):.0%} of reads")
     if a.json:
         with open(a.json, "w", encoding="utf-8") as fh:
             json.dump(rows, fh, indent=1)
