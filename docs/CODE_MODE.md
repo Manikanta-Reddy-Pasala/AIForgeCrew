@@ -81,13 +81,22 @@ Code: `chat_agent/_tools/_script.py`, tests `tests/python/runtime/test_run_scrip
   policy allows it outright and no PreToolUse hook watches it.
 - Every string in a call's arguments is checked as a path (split like a
   `paths` string, resolved against the session folder and the workspace
-  root, with and without `~`, case-insensitive on macOS). Refused: `/proc`,
-  `/sys`, `/dev`, `/run/secrets`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`,
-  `~/.docker`, `~/.netrc` and other credential files, AIForge's config and
-  security folders (its `chat-workspaces` and `chat-worktrees` stay open).
-  grep, find and code search are refused on a folder that holds one of
-  those. Direct read tools are not limited this way; a script is, because
-  the model sees only a summary of its calls.
+  root, with and without `~`, case-insensitive on macOS). This is a
+  deny-list of known credential locations, not a guarantee about every
+  secret:
+  - folders: `/proc`, `/sys`, `/dev`, `/run/secrets`, `/etc/ssl/private`,
+    AIForge's config and security folders (its `chat-workspaces` and
+    `chat-worktrees` stay open);
+  - anywhere in a path (any user's home, a repo): `.ssh`, `.aws`, `.gnupg`,
+    `.kube`, `.docker`, `.azure`, `.claude`, `.codex`, `.aiforge`,
+    `.config/gh`, `.config/gcloud`, `.netrc`, `.npmrc`, `.pypirc`,
+    `.git-credentials`;
+  - file names: `.env*`, `*.pem`, `*.key`, `*.p12`, `*.jks`, `id_rsa` and
+    the other ssh key names, `credentials`, `credentials.json`.
+  grep, find and code search are refused on a folder that holds one of the
+  fixed folders. Direct read tools are not limited this way; a script is,
+  because the model sees only a summary of its calls. Result limits
+  (`limit`, `top_k`) are capped at 500.
 - The model reads the printed output (capped at 8K chars, in the child) and
   one line naming the calls made; the calls' arguments stay in the trace.
 - A refused inner call raises an exception the script may catch
@@ -112,11 +121,15 @@ Two layers, so a gap in one does not open the box:
 
 1. **Operating system (required).** Before the script runs, the child takes
    away its own right to write files, run programs and open TCP connections:
-   - Linux: Landlock (no file writes, no exec, no ioctl on devices) plus a
-     seccomp filter that makes `socket()` fail, so no UDP, TCP or unix socket
-     either. The child runs in its own session.
-   - macOS: a deny-by-default `sandbox-exec` profile: read files, run this
-     interpreter (and a framework build's `Python.app`), nothing else.
+   - Linux: Landlock takes away reading files and folders (the script reads
+     only through `t.*`, which runs in the parent), writing, exec and device
+     ioctl. A seccomp filter makes `socket()`, io_uring, `kill`/`tkill`/
+     `tgkill` and any syscall of another ABI (x32, i386) fail. The child runs
+     in its own session; the whole group is killed at the end.
+   - macOS: a deny-by-default `sandbox-exec` profile: read files except the
+     credential folders above, run this interpreter (and a framework build's
+     `Python.app`), nothing else. macOS has no working address-space limit,
+     so the parent kills a script over 1 GB resident.
    - Landlock needs kernel 5.13; the seccomp filter covers sockets on older
      kernels too (x86_64 and arm64). Signals to other processes are scoped
      from Landlock ABI 6.
@@ -147,7 +160,15 @@ attributes, and an allow-by-default macOS profile. Each payload is a
 regression test.
 
 Inner tool calls run in the AIForge process, not in the sandbox: a script
-reads what a direct read tool call could read, nothing more.
+reads what a direct read tool call could read, minus the deny-list above.
+A slow inner call is not cut short by the 60 s limit; grep's own timeout is
+60 s.
+
+A third review found that the chat `grep` tool itself (not only scripts)
+let a pattern such as `--pre=CMD` reach ripgrep as an option, which runs
+CMD on every file searched. Fixed separately: rg gets `-e PATTERN -- PATH`,
+codegraph refuses a query starting with `-`, and the Python grep fallback
+skips symlinked files.
 
 ### Not now
 

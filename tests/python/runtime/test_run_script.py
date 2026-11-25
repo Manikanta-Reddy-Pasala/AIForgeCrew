@@ -8,6 +8,7 @@ strings and ``t.sh`` shell lines. Each must stay refused.
 from __future__ import annotations
 
 import collections
+import os
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -33,6 +34,8 @@ def sandbox_works(tmp_path_factory):
         res = _t_run_script({"code": "print(1)"}, str(tmp_path_factory.mktemp("probe")))
     finally:
         mp.undo()
+    if os.environ.get("AIFORGE_TEST_REQUIRE_SCRIPT_SANDBOX") == "1":
+        assert res.get("ok"), f"the script sandbox does not work here: {res}"
     return bool(res.get("ok"))
 
 
@@ -157,6 +160,10 @@ def test_os_sandbox_stops_writes_exec_and_network(repo, monkeypatch, sandbox_wor
         "print('write', attempt(write))\n"
         "print('spawn', attempt(spawn))\n"
         "print('connect', attempt(connect))\n"
+        "def read():\n    open('/etc/hosts').read()\n"
+        "def signal():\n    o = __import__('os')\n    o.kill(o.getppid(), 0)\n"
+        "print('read', attempt(read))\n"
+        "print('signal', attempt(signal))\n"
         "def udp():\n    __import__('socket').socket(2, 2)\n"
         "def unix():\n    __import__('socket').socket(1, 1)\n"
         "print('udp', attempt(udp))\n"
@@ -170,9 +177,9 @@ def test_os_sandbox_stops_writes_exec_and_network(repo, monkeypatch, sandbox_wor
     assert "spawn refused" in res["output"], res["output"]
     if sys.platform == "darwin" or _landlock_abi() >= 4:
         assert "connect refused" in res["output"], res["output"]
-    if sys.platform == "linux":      # seccomp: no new socket of any kind
-        assert "udp refused" in res["output"] and "unix refused" in res["output"], \
-            res["output"]
+    if sys.platform == "linux":      # seccomp and Landlock
+        for what in ("udp", "unix", "read", "signal"):
+            assert f"{what} refused" in res["output"], res["output"]
     assert not (repo / "written.txt").exists()
 
 
@@ -180,6 +187,14 @@ def test_macos_profile_quotes_paths(monkeypatch):
     monkeypatch.setattr(sys, "executable", '/opt/py"x/bin/python3')
     profile = _script._macos_profile()
     assert 'py\\"x' in profile and profile.startswith("(version 1)(deny default)")
+
+
+def test_lazy_imports_still_work_inside_the_sandbox(repo):
+    code = ("c = collections.Counter('abracadabra')\n"
+            "print(c.most_common(2), 'é'.encode('latin-1'), 'x'.encode('ascii'))\n")
+    res = _t_run_script({"code": code}, str(repo))
+    assert res["ok"], res
+    assert "('a', 5)" in res["output"]
 
 
 def test_no_sandbox_means_no_script(repo, monkeypatch):
@@ -228,9 +243,16 @@ def test_positional_args_map_to_the_tool_params(repo):
     ("grep", {"pattern": "KEY", "path": "~"}),
     ("find", {"name": "id_rsa"}),
     ("file_read", {"path": object()}),
+    ("file_read", {"path": "/home/someone/.ssh/id_rsa"}),
+    ("file_read", {"path": "/root/.aws/credentials"}),
+    ("file_read", {"path": "~/.config/gh/hosts.yml"}),
+    ("file_read", {"path": "~/.claude/.credentials.json"}),
+    ("file_read", {"path": ".env"}),
+    ("read_files", {"paths": ["config/.env.production"]}),
+    ("file_read", {"path": "certs/server.pem"}),
+    ("grep", {"pattern": "x", "path": "deploy/.kube"}),
 ])
-def test_private_paths_are_refused(repo, monkeypatch, name, args):
-    monkeypatch.setattr(_script, "_bases", lambda cwd: [str(repo), "/"])
+def test_private_paths_are_refused(repo, name, args):
     assert _script._path_refusal(name, args, str(repo))
 
 
@@ -238,6 +260,12 @@ def test_workspace_root_relative_paths_are_checked(repo, monkeypatch):
     monkeypatch.setattr(_script, "_bases", lambda cwd: [str(repo), "/"])
     assert _script._path_refusal("grep", {"pattern": "K", "path": "proc/self/environ"},
                                  str(repo))
+
+
+@pytest.mark.parametrize("path", ["src/environment.py", "credentials.py",
+                                  "docs/keys.md", "id_rsa_helper.py", "src/a.py"])
+def test_names_close_to_secrets_are_allowed(repo, path):
+    assert _script._path_refusal("file_read", {"path": path}, str(repo)) is None
 
 
 def test_ordinary_paths_and_chat_workspaces_are_allowed(repo, monkeypatch, tmp_path_factory):
@@ -251,6 +279,30 @@ def test_ordinary_paths_and_chat_workspaces_are_allowed(repo, monkeypatch, tmp_p
     assert _script._path_refusal("grep", {"pattern": "x"}, str(work)) is None
     assert _script._path_refusal("file_read", {"path": str(cfg / "aiforge.db")},
                                  str(work))
+
+
+def test_lone_surrogates_in_output_are_replaced(repo):
+    res = _t_run_script({"code": "print('a' + chr(0xD800) + 'b')"}, str(repo))
+    assert res["ok"], res
+    res["output"].encode("utf-8")              # would raise on a lone surrogate
+    assert res["output"].startswith("a") and "b" in res["output"]
+
+
+def test_result_limits_are_clamped(repo, monkeypatch):
+    from aiforge_core.runtime.chat_agent._turn import _tool_dispatch
+    seen = []
+    real = _tool_dispatch._invoke_tool
+
+    def spy(fn, name, args, cwd, task=None):
+        seen.append(dict(args))
+        return real(fn, name, args, cwd, task)
+    monkeypatch.setattr(_tool_dispatch, "_invoke_tool", spy)
+    res = _t_run_script({"code": "t.grep('def', 'src', limit=10**9)\n"
+                                 "t.code_search('x', top_k='lots')\nprint('ok')"},
+                        str(repo))
+    assert res["ok"], res
+    assert seen[0]["limit"] == _script._MAX_LIMIT
+    assert "top_k" not in seen[1]
 
 
 def test_private_paths_ignore_case_on_macos(repo, monkeypatch):

@@ -101,17 +101,29 @@ SAFE_BUILTINS = (
     "StopIteration", "RuntimeError", "LookupError", "ZeroDivisionError",
 )
 
+#: Most results a script may ask one tool call for.
+_MAX_LIMIT = 500
+#: Most resident memory a script may use where RLIMIT_AS does not work.
+_MAX_RSS_MB = 1024
 #: Seconds a stopped script gets to send what it printed.
 _GRACE_S = 3.0
 
 #: Folders a script may not read or search: the server's own state, devices,
-#: and the usual credential stores. Direct read tools are not limited this
-#: way; a script is, because the model sees only a summary of its calls.
+#: and known credential locations. A deny-list, so not every secret anywhere:
+#: direct read tools are not limited this way; a script is, because the model
+#: sees only a summary of its calls.
 _PRIVATE_FIXED = ("/proc", "/sys", "/dev", "/run/secrets", "/var/run/secrets",
-                  "/etc/shadow", "/etc/sudoers")
-_PRIVATE_HOME = (".ssh", ".aws", ".gnupg", ".config/gcloud", ".kube", ".docker",
-                 ".azure", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
-                 ".aiforge")
+                  "/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/ssl/private")
+#: Path pieces refused wherever they appear (any user's home, a repo, /root).
+_PRIVATE_SEGMENTS = (".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure",
+                     ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".claude",
+                     ".codex", ".aiforge", ".config/gcloud", ".config/gh")
+#: File names refused wherever they appear.
+_PRIVATE_NAMES = re.compile(
+    r"^(\.env(\..*)?|.*\.(pem|key|p12|pfx|keystore|jks)|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?"
+    r"|credentials(\.json)?|\.htpasswd)$", re.I)
+
+
 #: Working folders inside AIForge's own state that a chat reads and writes.
 _PUBLIC_IN_CONFIG = ("chat-workspaces", "chat-worktrees")
 #: Tools that walk a whole folder: refused when that folder holds a private one.
@@ -202,7 +214,8 @@ def check_script(code: str) -> str | None:
 #: lines: ``{"call": ...}`` out, ``{"result"|"refused": ...}`` in, and a last
 #: ``{"done": ...}``. print() goes to a capped buffer, never to the pipe.
 _RUNNER = r'''
-import builtins, collections, itertools, json, math, os, re, sys, traceback, types
+import builtins, collections, heapq, itertools, json, math, os, re, sys, traceback, types
+import encodings.ascii, encodings.latin_1, encodings.utf_8  # before reads are taken away
 
 def _main():
     out, inp = sys.stdout, sys.stdin
@@ -213,15 +226,20 @@ def _main():
         out.write(json.dumps(obj, default=str) + "\n")
         out.flush()
 
+    if req["sandbox"] == "landlock":
+        import ctypes, platform
+        machine = platform.machine()
+
     def landlock():
-        import ctypes
         libc = ctypes.CDLL(None, use_errno=True)
         libc.syscall.restype = ctypes.c_long
         abi = libc.syscall(444, None, ctypes.c_size_t(0), ctypes.c_uint32(1))
         if abi < 1:
             raise OSError(ctypes.get_errno(), "Landlock is not available")
         fs = 0
-        for bit in (0, 1, 4, 5, 6, 7, 8, 9, 10, 11, 12):  # execute + every write
+        # execute, read file, read dir, every write: the script reads only
+        # through t.* tools, which run in the parent.
+        for bit in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
             fs |= 1 << bit
         if abi >= 2:
             fs |= 1 << 13          # refer (link or rename across directories)
@@ -247,14 +265,17 @@ def _main():
         os.close(fd)
 
     def no_sockets():
-        """seccomp: socket() fails with EACCES. Landlock does not cover UDP
-        or connecting to a unix socket file (a docker.sock, an ssh agent)."""
-        import ctypes, platform
-        arch = {"x86_64": (0xC000003E, 41), "aarch64": (0xC00000B7, 198),
-                "arm64": (0xC00000B7, 198)}.get(platform.machine())
+        """seccomp: socket(), io_uring and signals to other processes fail
+        with EACCES, and so does any syscall of another ABI (x32, i386).
+        Landlock does not cover UDP, connecting to a unix socket file (a
+        docker.sock, an ssh agent), or kill() before its ABI 6."""
+        # (socket, io_uring_setup, kill, tkill, tgkill)
+        arch = {"x86_64": (0xC000003E, (41, 425, 62, 200, 234)),
+                "aarch64": (0xC00000B7, (198, 425, 129, 130, 131)),
+                "arm64": (0xC00000B7, (198, 425, 129, 130, 131))}.get(machine)
         if arch is None:
             raise OSError("seccomp filter: unknown architecture")
-        audit, nr_socket = arch
+        audit, denied = arch
 
         class Filter(ctypes.Structure):
             _fields_ = [("code", ctypes.c_uint16), ("jt", ctypes.c_uint8),
@@ -262,16 +283,21 @@ def _main():
 
         class Prog(ctypes.Structure):
             _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.POINTER(Filter))]
-        ld, jeq, ret = 0x20, 0x15, 0x06
+        ld, jeq, jge, ret = 0x20, 0x15, 0x35, 0x06
         allow, eacces = 0x7FFF0000, 0x00050000 | 13
-        code = (Filter * 6)(
-            Filter(ld, 0, 0, 4),              # arch
-            Filter(jeq, 0, 3, audit),         # another arch: allow
-            Filter(ld, 0, 0, 0),              # syscall number
-            Filter(jeq, 0, 1, nr_socket),
-            Filter(ret, 0, 0, eacces),
-            Filter(ret, 0, 0, allow))
-        prog = Prog(6, code)
+        n = len(denied)
+        last = 6 + n                                  # index of the final refuse
+        rules = [Filter(ld, 0, 0, 4),                 # 0 arch
+                 Filter(jeq, 1, 0, audit),            # 1 ours: go to 3
+                 Filter(ret, 0, 0, eacces),           # 2 another ABI: refuse
+                 Filter(ld, 0, 0, 0),                 # 3 syscall number
+                 Filter(jge, last - 5, 0, 0x40000000)]  # 4 x32: refuse
+        for i, nr in enumerate(denied):               # 5.. listed: refuse
+            rules.append(Filter(jeq, last - (5 + i) - 1, 0, nr))
+        rules += [Filter(ret, 0, 0, allow),           # 5+n
+                  Filter(ret, 0, 0, eacces)]          # 6+n = last
+        code = (Filter * len(rules))(*rules)
+        prog = Prog(len(rules), code)
         libc = ctypes.CDLL(None, use_errno=True)
         if libc.prctl(38, 1, 0, 0, 0) != 0:        # PR_SET_NO_NEW_PRIVS
             raise OSError(ctypes.get_errno(), "no_new_privs failed")
@@ -441,8 +467,15 @@ def _macos_profile() -> str:
     app = os.path.join(sys.base_prefix, "Resources", "Python.app")
     if os.path.isdir(app):
         allow_exec += f'(allow process-exec (subpath "{quoted(app)}"))'
+    home = os.path.expanduser("~")
+    deny_read = "".join(
+        f'(deny file-read* (subpath "{quoted(os.path.join(home, seg))}"))'
+        for seg in _PRIVATE_SEGMENTS)
+    deny_read += "".join(f'(deny file-read* (subpath "{quoted(r)}"))'
+                         for r in ("/etc/ssl/private", "/private/var/db/sudo"))
     return ("(version 1)(deny default)"
             "(allow file-read*)"
+            f"{deny_read}"
             "(allow file-write* (literal \"/dev/null\"))"
             "(allow file-ioctl (literal \"/dev/null\"))"
             f"{allow_exec}"
@@ -468,7 +501,7 @@ def _norm(path: str) -> str:
 def _private_roots() -> list[str]:
     roots = list(_PRIVATE_FIXED)
     home = os.path.expanduser("~")
-    roots += [os.path.join(home, h) for h in _PRIVATE_HOME]
+    roots += [os.path.join(home, h) for h in _PRIVATE_SEGMENTS]
     try:
         from aiforge_core.config.paths import config_dir
         from aiforge_core.config.secure_store import security_dir
@@ -512,6 +545,18 @@ def _bases(cwd: str) -> list[str]:
     return bases
 
 
+def _private_piece(path: str) -> bool:
+    """A credential folder or file named anywhere in the path."""
+    low = path.casefold()
+    parts = low.split("/")
+    for seg in _PRIVATE_SEGMENTS:
+        seg_parts = seg.casefold().split("/")
+        n = len(seg_parts)
+        if any(parts[i:i + n] == seg_parts for i in range(len(parts) - n + 1)):
+            return True
+    return bool(parts and _PRIVATE_NAMES.match(parts[-1] or ""))
+
+
 def _inside(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip("/") + "/")
 
@@ -545,6 +590,9 @@ def _path_refusal(name: str, args: dict, cwd: str) -> str | None:
     for path in resolved:
         if any(_inside(path, ok) for ok in public):
             continue
+        if _private_piece(path):
+            return ("a script may not read credential files or folders "
+                    "(.ssh, .aws, .env, keys, ...)")
         for root in roots:
             if _inside(path, root):
                 return ("a script may not read the server's private folders "
@@ -588,7 +636,14 @@ def _run_inner(name: str, args, cwd: str) -> tuple[dict, dict]:
     if why:
         record.update(ok=False, refused=why)
         return {"refused": why}, record
-    result = _invoke_tool(TOOLS[name], name, json.loads(json.dumps(args, default=str)), cwd)
+    call_args = json.loads(json.dumps(args, default=str))
+    for key in ("limit", "top_k", "max_results", "max_count"):
+        if key in call_args:
+            try:
+                call_args[key] = max(1, min(int(call_args[key]), _MAX_LIMIT))
+            except (TypeError, ValueError):
+                call_args.pop(key)
+    result = _invoke_tool(TOOLS[name], name, call_args, cwd)
     record["ok"] = bool(result.get("ok", True)) if isinstance(result, dict) else True
     return {"result": result}, record
 
@@ -641,6 +696,21 @@ def _fail(msg: str) -> dict:
     return {"ok": False, "error": msg, "calls": [], "n_calls": 0, "n_reads": 0}
 
 
+def _clean(text: str) -> str:
+    """A lone surrogate in printed text breaks JSON encoders downstream."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def _rss_mb(pid: int) -> int:
+    """Resident memory of the child in MB (macOS has no working RLIMIT_AS)."""
+    try:
+        out = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True,
+                             text=True, timeout=5).stdout.strip()
+        return int(out or 0) // 1024
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0
+
+
 def _talk(proc, cwd: str) -> tuple[dict | None, str | None, list[dict]]:
     """Serve the child's tool calls until it is done or a limit is hit. At the
     call limit, or a call asked for after the deadline, the child is told to
@@ -656,8 +726,10 @@ def _talk(proc, cwd: str) -> tuple[dict | None, str | None, list[dict]]:
         if left <= 0:
             return None, stop or f"time limit: the script ran over {wall_s()}s", calls
         try:
-            line = lines.get(timeout=left)
+            line = lines.get(timeout=min(left, 1.0))
         except queue.Empty:
+            if sys.platform == "darwin" and _rss_mb(proc.pid) > _MAX_RSS_MB:
+                return None, f"memory limit: the script used over {_MAX_RSS_MB} MB", calls
             continue
         if line is None:
             return None, stop or "the script ended without a result", calls
@@ -686,6 +758,11 @@ def _talk(proc, cwd: str) -> tuple[dict | None, str | None, list[dict]]:
         calls.append(record)
         if not _send(proc, reply, deadline - time.monotonic()):
             return None, "the script stopped reading its results", calls
+        if time.monotonic() >= deadline - _GRACE_S:
+            # a slow call ran into the limit: the next call stops the script,
+            # and it has the grace period to send what it printed
+            stop = f"time limit: the script ran over {wall_s()}s"
+            deadline = time.monotonic() + _GRACE_S
 
 
 def _t_run_script(args: dict, cwd: str) -> dict:
@@ -720,9 +797,15 @@ def _t_run_script(args: dict, cwd: str) -> dict:
             error = "the script did not start"
     finally:
         if proc.poll() is None:
-            proc.kill()
+            try:            # the child leads its own session: take it all
+                os.killpg(proc.pid, 9) if os.name == "posix" else proc.kill()
+            except OSError:
+                proc.kill()
         with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=5)
+        for pipe in (proc.stdin, proc.stdout):
+            with contextlib.suppress(OSError, ValueError):
+                pipe.close()
     out: dict = {"n_calls": len(calls),
                  "n_reads": sum(1 for c in calls if not c.get("refused")),
                  "summary": _summary(calls)}
@@ -732,7 +815,7 @@ def _t_run_script(args: dict, cwd: str) -> dict:
         out.update(ok=False, error=error or "the script did not finish")
     else:
         out["ok"] = bool(done.get("ok"))
-        printed = str(done.get("output") or "")
+        printed = _clean(str(done.get("output") or ""))
         cap = out_chars()
         dropped = int(done.get("dropped") or 0) + max(0, len(printed) - cap)
         printed = printed[:cap]
@@ -742,7 +825,7 @@ def _t_run_script(args: dict, cwd: str) -> dict:
             printed = "(the script printed nothing: print what you need)"
         out["output"] = printed
         if done.get("error"):
-            out["error"] = str(done["error"])[:2000]
+            out["error"] = _clean(str(done["error"])[:2000])
     out["calls"] = calls
     return out
 
