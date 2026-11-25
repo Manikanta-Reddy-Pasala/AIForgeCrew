@@ -194,8 +194,7 @@ def test_code_mode_setting(monkeypatch):
 # ── wiring ─────────────────────────────────────────────────────────────────
 
 def test_offered_natively_only_when_on(monkeypatch):
-    from aiforge_core.runtime.chat_agent._tools._schemas import (
-        NATIVE_TOOL_SCHEMAS, filter_native)
+    from aiforge_core.runtime.chat_agent._tools._schemas import NATIVE_TOOL_SCHEMAS, filter_native
 
     def names():
         return {s["function"]["name"]

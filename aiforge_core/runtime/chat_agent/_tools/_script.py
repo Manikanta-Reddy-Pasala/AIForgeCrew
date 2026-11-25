@@ -31,6 +31,7 @@ when the model is driven through native tool calling).
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import os
 import queue
@@ -194,7 +195,8 @@ class _T:
         params = _TOOLS[name]
         def call(*a, **kw):
             if len(a) > len(params):
-                raise TypeError("t.%s takes at most %d positional args (%s)" % (name, len(params), ", ".join(params)))
+                raise TypeError("t.%s takes at most %d positional args (%s)"
+                                % (name, len(params), ", ".join(params)))
             for p, v in zip(params, a):
                 kw.setdefault(p, v)
             return _call(name, kw)
@@ -266,7 +268,7 @@ def _readonly_shell(cmd) -> bool:
     return _readonly_command(cmd) or readonly_pipeline(cmd)
 
 
-def _refusal(name: str, args: dict, cwd: str) -> "tuple[str, dict, str | None]":
+def _refusal(name: str, args: dict, cwd: str) -> tuple[str, dict, str | None]:
     """``(tool, args, why_not)`` for one call from a script."""
     from aiforge_core.runtime import hooks
     from aiforge_core.runtime.tools import tool_policy
@@ -292,7 +294,7 @@ def _refusal(name: str, args: dict, cwd: str) -> "tuple[str, dict, str | None]":
     return name, args, None
 
 
-def _run_inner(name: str, args, cwd: str) -> "tuple[dict, dict]":
+def _run_inner(name: str, args, cwd: str) -> tuple[dict, dict]:
     """``(reply_to_child, record)`` for one tool call from the script."""
     from .._registry import TOOLS
     from .._turn._tool_dispatch import _invoke_tool
@@ -309,7 +311,7 @@ def _run_inner(name: str, args, cwd: str) -> "tuple[dict, dict]":
     return {"result": result}, record
 
 
-def _reader(stream, q: "queue.Queue") -> None:
+def _reader(stream, q: queue.Queue) -> None:
     for line in iter(stream.readline, ""):
         q.put(line)
     q.put(None)
@@ -388,10 +390,8 @@ def _t_run_script(args: dict, cwd: str) -> dict:
     finally:
         if proc.poll() is None:
             proc.kill()
-        try:
+        with contextlib.suppress(Exception):
             proc.wait(timeout=5)
-        except Exception:  # noqa: BLE001
-            pass
     out = {"calls": calls, "n_calls": len(calls)}
     if done is not None:
         out["ok"] = bool(done.get("ok"))
