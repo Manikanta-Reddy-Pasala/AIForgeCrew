@@ -250,6 +250,7 @@ def test_positional_args_map_to_the_tool_params(repo):
     ("read_files", {"paths": ["~/.aws/credentials"]}),
     ("grep", {"pattern": "KEY", "path": "~"}),
     ("find", {"name": "id_rsa"}),
+    ("walk_tree", {"path": "~"}),
     ("file_read", {"path": object()}),
     ("file_read", {"path": "/home/someone/.ssh/id_rsa"}),
     ("file_read", {"path": "/root/.aws/credentials"}),
@@ -335,7 +336,33 @@ def test_scripts_read_like_normal_python(repo):
     assert res["n_reads"] >= 5          # open() and os.* went through the tools
 
 
+def test_os_walk_is_one_call_and_skips_build_folders(repo):
+    (repo / "node_modules").mkdir()
+    (repo / "node_modules" / "x.js").write_text("x")
+    code = ("import os\n"
+            "for root, dirs, files in os.walk('.'):\n"
+            "    for f in files:\n"
+            "        print(os.path.join(root, f))\n")
+    res = _t_run_script({"code": code}, str(repo))
+    assert res["ok"], res
+    assert "src/a.py" in res["output"] and "notes.txt" in res["output"]
+    assert "node_modules" not in res["output"] and ".git/" not in res["output"]
+    assert res["n_calls"] == 1
+
+
+def test_tool_results_read_as_attributes(repo):
+    code = ("r = t.grep('parse_x', 'src')\n"
+            "print(r.ok, len(r.matches), 'parse_x' in r.text)\n"
+            "try:\n    r.nothing\nexcept AttributeError as e:\n    print('has:', e)\n")
+    res = _t_run_script({"code": code}, str(repo))
+    assert res["ok"], res
+    assert "True 3 True" in res["output"] and "matches" in res["output"]
+
+
 @pytest.mark.parametrize("code,err", [
+    ("import os\nos.popen('ls').read()", "has no shell"),
+    ("import os\nos.system('touch x.txt')", "has no shell"),
+    ("import os\nos.remove('notes.txt')", "has no shell"),
     ("open('x.txt', 'w').write('y')", "cannot write"),
     ("open('/proc/self/environ').read()", "private"),
     ("import re\nre.enum", "AttributeError"),
@@ -345,6 +372,7 @@ def test_writes_private_reads_and_module_internals_fail_at_run_time(repo, code, 
     res = _t_run_script({"code": code}, str(repo))
     assert not res["ok"] and err in res["error"], res
     assert not (repo / "x.txt").exists()
+    assert (repo / "notes.txt").exists()
 
 
 def test_there_is_no_shell_and_no_write_tool(repo):

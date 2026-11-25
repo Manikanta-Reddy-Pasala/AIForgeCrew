@@ -71,7 +71,14 @@ SCRIPT_TOOLS: dict[str, tuple[str, ...]] = {
     "codegraph_impact": ("symbol", "path"),
     "memory_lookup": ("query",),
     "skill_search": ("query",),
+    # served here, not a chat tool: os.walk in one call (see _walk_tree)
+    "walk_tree": ("path",),
 }
+#: Script tools this module serves itself (no TOOLS entry); each is judged by
+#: the tool policy as the chat tool named here.
+_INTERNAL = {"walk_tree": "list_dir"}
+#: Most entries one walk_tree call returns.
+_MAX_WALK = 3000
 
 #: What `import` may name: each maps to a ready-made namespace in the child.
 PROVIDED_MODULES = frozenset({"re", "json", "collections", "itertools", "math", "os"})
@@ -134,7 +141,7 @@ _PRIVATE_NAMES = re.compile(
 _PUBLIC_IN_CONFIG = ("chat-workspaces", "chat-worktrees")
 #: Tools that walk a whole folder: refused when that folder holds a private one.
 _RECURSIVE = frozenset({"grep", "find", "code_search", "codegraph_query",
-                        "codegraph_explore"})
+                        "codegraph_explore", "walk_tree"})
 
 
 def _env_int(name: str, default: int) -> int:
@@ -344,6 +351,17 @@ def _main():
     class Refused(Exception):
         pass
 
+    class Result(dict):
+        """A tool result: a dict whose keys also read as attributes, and
+        whose .text is its text (r.text, r.content, r.matches)."""
+        def __getattr__(self, key):
+            if key in self:
+                return self[key]
+            if key == "text":
+                return text(self)
+            raise AttributeError("this tool result has no %r; it has: %s"
+                                 % (key, ", ".join(sorted(self))))
+
     class Stopped(BaseException):
         """A limit was reached: not caught by `except Exception`."""
 
@@ -368,7 +386,8 @@ def _main():
                 raise Stopped(rep["stop"])
             if "refused" in rep:
                 raise Refused(rep["refused"])
-            return rep["result"]
+            res = rep["result"]
+            return Result(res) if isinstance(res, dict) else res
         return call
 
     t = types.SimpleNamespace(**{n: make(n, p) for n, p in req["tools"].items()})
@@ -455,6 +474,22 @@ def _main():
                 return "dir" if str(e).endswith("/") else "file"
         return None
 
+    def walk(top=".", topdown=True, onerror=None, followlinks=False):
+        try:
+            got = t.walk_tree(path=str(top))
+        except Refused as exc:
+            raise PermissionError(str(exc))
+        if not got.get("ok"):
+            raise FileNotFoundError(str(got.get("error") or top))
+        for rel, dirs, files in got.get("tree") or []:
+            yield (str(top) if rel == "." else posixpath.join(str(top), rel), dirs, files)
+
+    def no_shell(*args, **kwargs):
+        raise PermissionError("a script has no shell (os.system, os.popen, "
+                              "subprocess): read with open(), os.walk and the t.* "
+                              "tools here, and run commands with the run_command "
+                              "tool outside the script")
+
     os_ns = ns(
         path=ns(join=posixpath.join, basename=posixpath.basename,
                 dirname=posixpath.dirname, splitext=posixpath.splitext,
@@ -463,7 +498,10 @@ def _main():
                 exists=lambda p: entry(p) is not None,
                 isfile=lambda p: entry(p) == "file",
                 isdir=lambda p: entry(p) == "dir"),
-        listdir=listdir, getcwd=os.getcwd, sep="/", linesep="\n")
+        listdir=listdir, walk=walk, getcwd=os.getcwd, sep="/", linesep="\n",
+        system=no_shell, popen=no_shell, spawnl=no_shell, execv=no_shell,
+        remove=no_shell, unlink=no_shell, rename=no_shell, makedirs=no_shell,
+        mkdir=no_shell, environ={})
     names = {
         "t": t, "text": text, "math": math, "itertools": itertools,
         "re": ns(search=re.search, match=re.match, fullmatch=re.fullmatch,
@@ -690,20 +728,43 @@ def _refusal(name: str, args: dict, cwd: str) -> str | None:
     from aiforge_core.runtime.tools import tool_policy
 
     from .._registry import TOOLS
-    if name not in SCRIPT_TOOLS or name not in TOOLS:
+    if name not in SCRIPT_TOOLS or (name not in TOOLS and name not in _INTERNAL):
         return f"t.{name} is not a script tool"
     why = _path_refusal(name, args, cwd)
     if why:
         return why
     try:
-        if tool_policy.decide(name, args)["policy"] != tool_policy.ALLOW:
+        if tool_policy.decide(_INTERNAL.get(name, name), args)["policy"] != tool_policy.ALLOW:
             return (f"{name} with these arguments needs approval: "
                     "call it directly, not from a script")
     except Exception:  # noqa: BLE001 — unsure: do not run it here
         return f"{name} could not be checked: call it directly"
-    if hooks.has_matching("PreToolUse", name, cwd):
+    if hooks.has_matching("PreToolUse", _INTERNAL.get(name, name), cwd):
         return f"a hook watches {name}: call it directly"
     return None
+
+
+def _walk_tree(args: dict, cwd: str) -> dict:
+    """os.walk for a script in one call: ``[dir, subdirs, files]`` rows with
+    dirs relative to ``path``, build and VCS folders skipped, symlinked
+    folders not followed, at most :data:`_MAX_WALK` names."""
+    from .._shell import _resolve
+    from ._grep_walk import _SKIP_DIRS
+    try:
+        top = _resolve(cwd, str(args.get("path") or "."))
+    except PermissionError as exc:
+        return {"ok": False, "error": str(exc)}
+    if not top.is_dir():
+        return {"ok": False, "error": f"not a directory: {args.get('path')}"}
+    rows, count = [], 0
+    for root, dirs, files in os.walk(top):
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS)
+        rel = os.path.relpath(root, top)
+        rows.append([rel, list(dirs), sorted(files)])
+        count += len(dirs) + len(files)
+        if count >= _MAX_WALK:
+            return {"ok": True, "tree": rows, "truncated": True}
+    return {"ok": True, "tree": rows, "truncated": False}
 
 
 def _run_inner(name: str, args, cwd: str) -> tuple[dict, dict]:
@@ -724,7 +785,10 @@ def _run_inner(name: str, args, cwd: str) -> tuple[dict, dict]:
                 call_args[key] = max(1, min(int(call_args[key]), _MAX_LIMIT))
             except (TypeError, ValueError):
                 call_args.pop(key)
-    result = _invoke_tool(TOOLS[name], name, call_args, cwd)
+    if name in _INTERNAL:
+        result = _walk_tree(call_args, cwd)
+    else:
+        result = _invoke_tool(TOOLS[name], name, call_args, cwd)
     record["ok"] = bool(result.get("ok", True)) if isinstance(result, dict) else True
     return {"result": result}, record
 
