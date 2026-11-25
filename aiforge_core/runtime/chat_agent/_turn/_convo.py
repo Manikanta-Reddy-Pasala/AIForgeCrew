@@ -341,6 +341,10 @@ def _build_convo(messages, cwd, role, *, readonly_mode, plan_mode,
         _add_sys_block("decompose", DECOMPOSE_RULE)
     if native and _batch_cap() > 1:
         _add_sys_block("batch-reads", BATCH_READS_RULE)
+    from .._tools._explore import explore_on
+    if native and explore_on():
+        from .._prompt_text import EXPLORE_RULE
+        _add_sys_block("explore-first", EXPLORE_RULE)
     from .._tools._script import code_mode_on
     if native and code_mode_on(native=True):
         from .._prompt_text import CODE_MODE_RULE

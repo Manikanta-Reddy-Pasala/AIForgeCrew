@@ -100,40 +100,54 @@ def _fire_side(task: str, mode: str) -> dict:
                     "part of the request."}
 
 
-def _wait_nested(task: str, mode: str, cwd: str) -> dict:
-    """Run a nested chat agent to completion; return its FINAL as the answer."""
+def run_child(prompt: str, agent_mode: str, cwd: str, max_steps: int) -> tuple[str, str]:
+    """Run a nested chat agent to its end in this turn: ``(final, error)``.
+    The child starts from ``prompt`` alone (its own small context)."""
+    from aiforge_core.runtime.chat_agent import run_chat_agent
+    answer = ""
+    error = ""
+    for ev in run_chat_agent(
+            [{"role": "user", "content": prompt}],
+            cwd=cwd or ".",
+            role="chat",
+            mode=agent_mode,
+            max_steps=max_steps,
+            session_id=None,
+            carry=False,
+            strict_finish=False):
+        kind = (ev or {}).get("type")
+        if kind == "message":
+            answer = (ev.get("text") or answer or "").strip()
+        elif kind == "error":
+            error = (ev.get("text") or error or "").strip()
+    return answer, error
+
+
+def nested_slot():
+    """A token for one level of nesting, or None when already nested."""
     depth = _SPAWN_DEPTH.get()
     if depth >= _MAX_NEST:
+        return None
+    return _SPAWN_DEPTH.set(depth + 1)
+
+
+def _wait_nested(task: str, mode: str, cwd: str) -> dict:
+    """Run a nested chat agent to completion; return its FINAL as the answer."""
+    token = nested_slot()
+    if token is None:
         return {"ok": False, "error": "already inside a spawned agent: do "
                 "this part yourself instead of nesting further"}
     max_steps = _wait_steps(task)
-    token = _SPAWN_DEPTH.set(depth + 1)
     try:
-        from aiforge_core.runtime.chat_agent import run_chat_agent
-        answer = ""
-        error = ""
         # plan = read-only; simple/act may edit — same as the side-task modes.
         agent_mode = "plan" if mode == "plan" else "act"
-        for ev in run_chat_agent(
-                [{"role": "user", "content": (
-                    "You are a SIDE AGENT answering one delegated part of a "
-                    "larger request. Do ONLY what is "
-                    "asked below — edit files in this workspace when needed — "
-                    "then FINAL with a complete answer the parent can use "
-                    "(what changed, how to verify).\n\n"
-                    + task)}],
-                cwd=cwd or ".",
-                role="chat",
-                mode=agent_mode,
-                max_steps=max_steps,
-                session_id=None,
-                carry=False,
-                strict_finish=False):
-            kind = (ev or {}).get("type")
-            if kind == "message":
-                answer = (ev.get("text") or answer or "").strip()
-            elif kind == "error":
-                error = (ev.get("text") or error or "").strip()
+        answer, error = run_child(
+            "You are a SIDE AGENT answering one delegated part of a "
+            "larger request. Do ONLY what is "
+            "asked below — edit files in this workspace when needed — "
+            "then FINAL with a complete answer the parent can use "
+            "(what changed, how to verify).\n\n" + task,
+            agent_mode, cwd, max_steps)
         if answer:
             return {"ok": True, "answer": answer[:12000], "waited": True,
                     "mode": mode, "max_steps": max_steps}

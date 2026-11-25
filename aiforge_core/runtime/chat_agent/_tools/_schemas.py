@@ -93,6 +93,13 @@ CATALOG: dict = {
              "line, default 0) for limit lines (default 2000). Use this for "
              "every file read — not cat, sed, head or python.",
              {"path": "s", "offset": "i", "limit": "i"}, ("path",)),
+    "explore": (
+        "Ask a read-only helper agent a question about the code (where is X "
+        "computed, how does Y reach Z, which tests cover W). It reads in its OWN "
+        "context and returns a short answer with exact path:line places and the "
+        "code excerpts that matter, so your conversation stays small. Use it to "
+        "start an unfamiliar investigation instead of many reads of your own.",
+        {"question": "s", "path": "s"}, ("question",)),
     "run_script": (
         "Run a short read-only Python script, so several reads (or reads that "
         "depend on each other) take ONE step. Only what it print()s comes back. "
@@ -695,11 +702,16 @@ def filter_native(schemas: list[dict], *, mode: str = "act",
         from .._registry import _READONLY_TOOLS
         wanted &= set(_READONLY_TOOLS) | {"plan_progress", "tool_help"}
     keep |= wanted
+    from ._explore import explore_on
     from ._script import code_mode_on
     if code_mode_on(native=True):
         keep.add("run_script")
     else:
         keep.discard("run_script")
+    if explore_on():
+        keep.add("explore")
+    else:
+        keep.discard("explore")
     out = [s for s in schemas if _schema_name(s) in keep]
     if not any(_schema_name(s) == "tool_help" for s in out):
         out.append(_TOOL_HELP)

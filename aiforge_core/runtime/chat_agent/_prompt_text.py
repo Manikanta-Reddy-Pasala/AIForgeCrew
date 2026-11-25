@@ -580,6 +580,15 @@ GOAL_LOOP_RULE = (
     "round must change something or measure something.")
 
 
+#: Added when explore is offered (AIFORGE_CHAT_EXPLORE).
+EXPLORE_RULE = (
+    "EXPLORE FIRST: for a question about code you have not read yet (where a "
+    "value is computed, how a call flows, what the tests expect), call "
+    "explore(question) before reading files yourself. It answers from its own "
+    "context with exact places and excerpts; read further yourself only what "
+    "its answer points at.")
+
+
 #: Added when run_script is offered (AIFORGE_CHAT_CODE_MODE).
 CODE_MODE_RULE = (
     "READ SCRIPTS: when you need more than one read — several files, a grep "

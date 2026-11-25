@@ -82,7 +82,8 @@ _INTERNAL = {"walk_tree": "list_dir"}
 _MAX_WALK = 3000
 
 #: What `import` may name: each maps to a ready-made namespace in the child.
-PROVIDED_MODULES = frozenset({"re", "json", "collections", "itertools", "math", "os"})
+PROVIDED_MODULES = frozenset({"re", "json", "collections", "itertools", "math", "os",
+                              "lib"})
 
 #: Names a script may not use at all (most are not given to it anyway; naming
 #: them here turns a NameError into a clear message before anything runs).
@@ -549,7 +550,7 @@ def _main():
 
     def script_import(name, globals=None, locals=None, fromlist=(), level=0):
         root = name.split(".")[0]
-        if level or root not in names or root in ("t", "text"):
+        if level or root not in names or root in ("t", "text", "keep"):
             raise ImportError("import %s is not available in a script" % name)
         return names[root]
 

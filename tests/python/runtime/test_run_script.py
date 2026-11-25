@@ -120,6 +120,7 @@ def test_the_bare_underscore_placeholder_is_allowed(code):
     "import re, json, collections, itertools, math, os",
     "from collections import Counter, defaultdict",
     "import os.path",
+    "import lib\nfrom lib import method",
     "with open('a.py') as f:\n    src = f.read()",
     "print('{}: {:>8} {name}'.format('a', 2, name='b'))",
     "import os\nprint(os.path.expanduser('~/x'))",
