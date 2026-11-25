@@ -64,3 +64,15 @@ def test_off_by_default(monkeypatch):
     st = _st(FIX)
     assert not any(_reads(st, pg.READS_EVERY * 2))
     assert not any("can only edit" in n for n in _greps(st, pg.FORCE_AT))
+
+
+def test_a_closed_board_is_not_done_while_a_change_request_changed_nothing(on):
+    from aiforge_core.runtime.chat_agent._turn import _done_watch as dw
+    st = _st(FIX)
+    st.board = {"part-1": {"status": "done", "title": "Explore the code"},
+                "part-2": {"status": "done", "title": "Run the tests"}}
+    st.board_touched = True
+    assert dw.board_done(st) is False
+    st.goal = "How is the income figure computed?"     # a question: the rule is out
+    st.probe_wants_change = None
+    assert pg._coding_turn(st, 0) is False

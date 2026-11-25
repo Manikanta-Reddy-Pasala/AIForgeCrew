@@ -294,6 +294,13 @@ def board_done(st) -> bool:
     board = getattr(st, "board", None) or {}
     if len(board) < 2 or getattr(st, "tests_green", None) is False:
         return False
+    if not getattr(st, "edits_made", 0):
+        # A request for a change is not done with nothing changed, whatever
+        # the items say: a benchmark board held only "explore" and "run the
+        # tests", both closed, and the turn ended as an analysis.
+        from ._probe_guard import _coding_turn
+        if _coding_turn(st, 0):
+            return False
     if getattr(st, "dw_blocked_at", None) == getattr(st, "edits_made", 0):
         return False
     if not getattr(st, "board_touched", False):
