@@ -29,6 +29,12 @@ CAP_SENTINEL = "SENTINEL-CAP-REACHED"
 @pytest.fixture(autouse=True)
 def _production_defaults(monkeypatch):
     """Undo conftest's test-only defaults: production behaviour."""
+    # graph_pipeline._config reads the stuck policy ONCE, at import. Import it
+    # before the env is stripped: a first import under this fixture would bake
+    # the production PLATEAU_REPLANS (2) into the module for the rest of the
+    # run, and later gate tests that rely on conftest's 0 would then replan.
+    # Tests here that want the production value patch _gates themselves.
+    from aiforge_core.runtime.graph_pipeline import _config, _gates  # noqa: F401
     for name in ("AIFORGE_CHAT_PERSIST_S", "AIFORGE_CHAT_PAUSE_ON_STUCK",
                  "AIFORGE_PLATEAU_REPLANS", "AIFORGE_PIPELINE_PERSIST_S",
                  "AIFORGE_LLM_WAIT_MAX_S", "AIFORGE_CHAT_STUCK_ESCALATIONS",
