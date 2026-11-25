@@ -90,6 +90,34 @@ def _watching(st, name, args) -> bool:
     return False
 
 
+def _first_edit_on() -> bool:
+    """``AIFORGE_CHAT_FORCE_FIRST_EDIT=1``: a turn whose request asks for a
+    change counts as a coding turn before its first edit (default off until
+    measured). Without it, the notes and the forced edit below wait for one
+    landed edit: a benchmark turn that never started editing read and grepped
+    until its time ran out (25 repeated greps, 179 reads, no change)."""
+    return os.environ.get("AIFORGE_CHAT_FORCE_FIRST_EDIT", "0").strip().lower() in (
+        "1", "true", "yes", "on")
+
+
+def _coding_turn(st, edits: int) -> bool:
+    """A turn that writes code: an edit has landed, or (with
+    AIFORGE_CHAT_FORCE_FIRST_EDIT) the user's request asks for a change."""
+    if edits:
+        return True
+    if not _first_edit_on():
+        return False
+    wants = getattr(st, "probe_wants_change", None)
+    if wants is None:
+        try:
+            from aiforge_core.runtime.chat_router import wants_changes
+            wants = wants_changes(str(getattr(st, "goal", "") or ""))
+        except Exception:  # noqa: BLE001 — unsure: leave the turn alone
+            wants = False
+        st.probe_wants_change = wants
+    return bool(wants)
+
+
 def _force_on() -> bool:
     return os.environ.get("AIFORGE_CHAT_FORCE_WRITE", "1").strip().lower() not in (
         "0", "false", "no", "off")
@@ -206,6 +234,7 @@ def _is_test(name, args) -> bool:
     try:
         import os.path
         import shlex
+
         from .._shell import is_test_command
         if not is_test_command(name, args):
             return False
@@ -278,7 +307,8 @@ def note(st, name: str, args) -> str:
             weight = max(1, int(getattr(st, "script_reads", 0) or 0))
             st.script_reads = 0
         st.read_streak = before + weight
-        if edits and st.read_streak // READS_EVERY > before // READS_EVERY:
+        crossed = st.read_streak // READS_EVERY > before // READS_EVERY
+        if crossed and _coding_turn(st, edits):
             # sqlglot acc1: 117 reads between edits. The note said "run the
             # tests", the tests were already red, and the model read again.
             # Once a test has failed, the next step can only edit.
@@ -304,6 +334,12 @@ def note(st, name: str, args) -> str:
                         "edit files (file_patch / multi_edit / file_write) for "
                         "the running board item — implement the missing code "
                         "now; do not read again first.")
+            if not edits:
+                return (f"[harness — not the user] {st.read_streak} reads and no change "
+                        "to the files yet. You have read enough to start: write the "
+                        "change the request asks for now (file_patch / multi_edit / "
+                        "file_write), then run the tests; read again only what a "
+                        "failure points at.")
             return (f"[harness — not the user] {st.read_streak} reads in a row and no "
                     f"edit or test run. Stop reading for now: {_run_tests_now(st)}; read "
                     "only what that failure points at.")
@@ -327,7 +363,7 @@ def _shell_streak_note(st, edits: int, *, what: str) -> str:
     st.shell_streak = getattr(st, "shell_streak", 0) + 1
     if st.shell_streak % EVERY:
         return ""
-    if st.shell_streak >= FORCE_AT and edits and _force_on() \
+    if st.shell_streak >= FORCE_AT and _coding_turn(st, edits) and _force_on() \
             and getattr(st, "native_on", False):
         # Two notes ignored, in a run that writes code: the next call can only
         # edit (click af6 ran 135 shell commands, 25 minutes, no edit). The
