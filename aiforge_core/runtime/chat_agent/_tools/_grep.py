@@ -59,7 +59,10 @@ def _ripgrep(pattern: str, target: str, glob, limit: int) -> list[str] | None:
         cmd += ["-g", f"!{d}"]
     if glob:
         cmd += ["-g", glob]
-    cmd += [pattern, target]
+    # -e and -- : a pattern or path that starts with "-" stays a pattern or a
+    # path. Without them `--pre=CMD` as the pattern made rg run CMD on every
+    # file it searched.
+    cmd += ["-e", pattern, "--", target]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         return (p.stdout or "").splitlines()[:limit]
@@ -94,6 +97,8 @@ def _python_grep(pattern: str, target: str, base: str, glob,
     for root, dirs, files in os.walk(target):
         dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
         for f in files:
+            if os.path.islink(os.path.join(root, f)):
+                continue        # like rg: a symlink may point anywhere
             # fnmatch handles *.py, test_*, *_spec.ts etc. (the old
             # endswith(glob.lstrip("*")) only matched suffix globs).
             if glob and not _fn.fnmatch(f, glob):

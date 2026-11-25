@@ -253,6 +253,9 @@ def _run(args: list[str], cwd: str | None) -> dict:
     if not exe:
         return {"ok": False, "error": "codegraph binary not found "
                 "(install: npm i -g @colbymchenry/codegraph)"}
+    if any(str(a).startswith("-") for a in args[1:]):
+        # the CLI would read it as one of its own options
+        return {"ok": False, "error": "a codegraph query or symbol may not start with '-'"}
     cmd = [exe, *args, "--path", _repo(cwd)]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True,
