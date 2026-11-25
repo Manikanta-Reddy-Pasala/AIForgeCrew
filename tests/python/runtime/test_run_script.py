@@ -86,6 +86,10 @@ def repo(tmp_path, monkeypatch, sandbox_works):
     "x = (i for i in [])\nx.gi_frame",
     "'{0.__globals__}'.format(text)",
     "'{0}'.format_map({})",
+    "'{0[k]}'.format({'k': 1})",
+    "'{x.real}'.format(x=1)",
+    "'{:{w.real}}'.format(1, w=2)",
+    "f = '{}'.format\nfmt = 'x'\nfmt.format(1)",
     "f'{text.__globals__}'",
     "getattr(t, 'grep')",
     "type(1)",
@@ -117,6 +121,8 @@ def test_the_bare_underscore_placeholder_is_allowed(code):
     "from collections import Counter, defaultdict",
     "import os.path",
     "with open('a.py') as f:\n    src = f.read()",
+    "print('{}: {:>8} {name}'.format('a', 2, name='b'))",
+    "import os\nprint(os.path.expanduser('~/x'))",
 ])
 def test_plain_python_reading_is_allowed(code):
     assert check_script(code) is None
@@ -438,7 +444,7 @@ def test_output_is_capped_in_the_child(repo, monkeypatch):
 def test_child_gets_no_secrets_from_the_environment(monkeypatch):
     monkeypatch.setenv("AIFORGE_SECRET_TOKEN", "s3cr3t")
     env = _script._child_env()
-    assert set(env) <= {"PATH", "LANG", "SYSTEMROOT"}
+    assert set(env) <= {"PATH", "LANG", "HOME", "SYSTEMROOT"}
 
 
 def test_off_by_default(repo, monkeypatch):

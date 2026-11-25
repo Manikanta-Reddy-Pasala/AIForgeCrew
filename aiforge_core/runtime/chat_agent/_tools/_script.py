@@ -21,7 +21,8 @@ Two layers keep a script to reading:
    through its own attributes), ``open(path)`` reads a file through the
    file_read tool, ``os.listdir`` / ``os.path.exists`` go through list_dir.
    No other import, no classes, no ``exec``/``eval``/``getattr``, no name or
-   attribute starting with ``_``, no frame attributes, no ``.format``.
+   attribute starting with ``_``, no frame attributes, no ``.format`` but on a
+   literal whose fields are plain (``"{}: {name}".format(...)``).
 
 Every ``t.<tool>`` call goes back to this process over the child's
 stdin/stdout and runs through ``_invoke_tool``, as a direct call does. Only the
@@ -152,7 +153,11 @@ def _env_int(name: str, default: int) -> int:
 
 
 def max_calls() -> int:
-    return _env_int("AIFORGE_CHAT_SCRIPT_MAX_CALLS", 30)
+    """Tool calls one script may make. Each is a quick read in this process
+    (no model call); the limit only stops a runaway loop, the wall clock and
+    the output cap bound the cost. 30 stopped 15 of 52 recorded scripts that
+    walked a tree and opened its files."""
+    return _env_int("AIFORGE_CHAT_SCRIPT_MAX_CALLS", 150)
 
 
 def wall_s() -> int:
@@ -179,6 +184,29 @@ def code_mode_on(native: bool = True) -> bool:
     if mode in ("1", "true", "yes", "on"):
         return True
     return mode == "auto" and bool(native)
+
+
+_SIMPLE_FIELD = re.compile(r"^\w*$")
+
+
+def _plain_format(node) -> bool:
+    """``"...".format(...)`` on a literal whose fields are only positions or
+    names (``{}``, ``{0}``, ``{name:>8}``): no ``{0.attr}`` or ``{0[key]}``,
+    which read attributes past the checks below."""
+    import string
+    if not (isinstance(node, ast.Attribute) and node.attr == "format"
+            and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)):
+        return False
+    try:
+        fields = list(string.Formatter().parse(node.value.value))
+    except ValueError:
+        return False
+    for _text, field, spec, _conv in fields:
+        if field is not None and not _SIMPLE_FIELD.match(field):
+            return False
+        if spec and "{" in spec:
+            return False
+    return True
 
 
 def check_script(code: str) -> str | None:
@@ -220,8 +248,9 @@ def check_script(code: str) -> str | None:
                 node.id != "_" and node.id.startswith("_"))):
             return (f"line {line}: `{node.id}` is not available in a script; "
                     "read files with t.read_lines / t.file_read")
-        if isinstance(node, ast.Attribute) and (node.attr.startswith("_")
-                                                or node.attr in BANNED_ATTRS):
+        if isinstance(node, ast.Attribute) and (
+                node.attr.startswith("_")
+                or (node.attr in BANNED_ATTRS and not _plain_format(node))):
             return f"line {line}: `.{node.attr}` is not available in a script"
         if isinstance(node, ast.arg) and node.arg != "_" and node.arg.startswith("_"):
             return f"line {line}: a parameter name may not start with '_'"
@@ -494,6 +523,7 @@ def _main():
         path=ns(join=posixpath.join, basename=posixpath.basename,
                 dirname=posixpath.dirname, splitext=posixpath.splitext,
                 normpath=posixpath.normpath, isabs=posixpath.isabs,
+                expanduser=posixpath.expanduser,
                 split=posixpath.split, relpath=posixpath.relpath,
                 exists=lambda p: entry(p) is not None,
                 isfile=lambda p: entry(p) == "file",
@@ -606,7 +636,8 @@ def _macos_profile() -> str:
 
 def _child_env() -> dict:
     """No secrets in the child: only what Python needs to start."""
-    env = {"PATH": os.environ.get("PATH", ""), "LANG": os.environ.get("LANG", "C.UTF-8")}
+    env = {"PATH": os.environ.get("PATH", ""), "LANG": os.environ.get("LANG", "C.UTF-8"),
+           "HOME": os.path.expanduser("~")}
     if os.name == "nt":
         env["SYSTEMROOT"] = os.environ.get("SYSTEMROOT", "")
     return env
