@@ -147,11 +147,36 @@ def test_caller_max_steps_is_never_extended(tmp_path, monkeypatch):
     evs = list(ca.run_chat_agent(
         [{"role": "user", "content": "quick"}], cwd=str(tmp_path),
         complete_fn=fn, max_steps=2, session_id=_SID))
-    assert calls["n"] == 2
+    # 2 steps, then one more that may only answer (this model keeps calling
+    # tools, so the stop follows).
+    assert calls["n"] == 3
+    assert "step budget used" in _msgs(evs, "thought")
     # The banner names the budget that ACTUALLY stopped it — Quick mode's own,
     # not a Settings cap that had no say (and may itself be 0 = no limit).
     assert "Quick mode" in _msgs(evs)
     assert "AIFORGE_CHAT_QUICK_STEPS" in _msgs(evs)
+
+
+def test_a_caller_budget_ends_with_the_answer_when_the_model_gives_one(tmp_path, monkeypatch):
+    """A helper run (explore, spawn_task) at its step budget is asked once for
+    its answer: what it found comes back, not the stop notice."""
+    monkeypatch.setenv("AIFORGE_CHAT_CAP_EXTENSIONS", "0")
+    for i in range(5):
+        (tmp_path / f"f{i}.txt").write_text(f"contents {i}")
+    calls = {"n": 0}
+
+    def fn(role, messages, **kw):
+        calls["n"] += 1
+        last = str(messages[-1].get("content") or "")
+        if "step budget is used up" in last:
+            return "FINAL: income is computed in a.py:12 (credit minus debit)"
+        return f'ACTION: file_read\nARGS_JSON: {{"path": "f{calls["n"]}.txt"}}'
+    evs = list(ca.run_chat_agent(
+        [{"role": "user", "content": "find where income is computed"}],
+        cwd=str(tmp_path), complete_fn=fn, max_steps=2, session_id=None,
+        mode="plan"))
+    assert "a.py:12" in _msgs(evs)
+    assert "Quick mode" not in _msgs(evs)
 
 
 # ── wall-clock deadline ─────────────────────────────────────────────────
@@ -467,7 +492,7 @@ def test_quick_mode_still_wins_over_no_limits(tmp_path, monkeypatch):
     evs = list(ca.run_chat_agent(
         [{"role": "user", "content": "spin"}], cwd=str(tmp_path),
         complete_fn=fn, session_id=_SID, max_steps=3))
-    assert calls["n"] == 3
+    assert calls["n"] == 4          # 3 steps + the one that may only answer
     assert "Quick mode" in _msgs(evs)
 
 

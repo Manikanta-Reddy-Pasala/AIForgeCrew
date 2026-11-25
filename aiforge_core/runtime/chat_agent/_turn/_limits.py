@@ -211,6 +211,20 @@ def _step_cap_guard(st, n):
                    "text": f"⏳ still making progress — {_did}extended the "
                            f"step budget to {st.safety} "
                            f"({st.extensions_used}/{st.ext_budget})"}
+        elif st.caller_cap is not None and getattr(st, "cap_final", None) is None:
+            # A caller's step budget (Quick mode, an explore or spawn_task
+            # helper) ends with an answer, as the time budget does: one more
+            # step with no tools. A helper cut off here returned the stop
+            # notice as its answer, and the agent that asked got nothing.
+            st.cap_final = n
+            _ride(st, "[harness — not the user] This run's step budget is used up. "
+                      "Reply FINAL now with what you found or did, what is not "
+                      "done, and anything you are unsure of. No more tool calls.")
+            from .._native import force_final_next
+            force_final_next(getattr(st, "session_id", None))
+            yield {"type": "thought", "role": "system",
+                   "text": "⏳ step budget used — asking for the final answer"}
+            return None
         else:
             from aiforge_core.runtime import chat_keep_going
             if chat_keep_going.may_restart(st):  # "Keep going": start over, do not stop
