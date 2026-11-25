@@ -20,8 +20,11 @@ from __future__ import annotations
 
 import os
 
-#: Single reads in a row before the first note.
-EVERY = 3
+#: Single reads in a row before the first note. 3 also hit short looks that
+#: were about to end (a model done reading after 3 files looped in prose);
+#: in 158 recorded runs a run of 5+ single reads happened 680 times (3+:
+#: 1,221) and still held 44% of the reads that could have been one script.
+EVERY = 5
 
 NOTE = (
     "[harness — not the user] {n} single reads in a row, each one a full step "

@@ -464,16 +464,17 @@ def _nudges(names, monkeypatch, mode="on"):
     return [bool(_script_nudge.note(st, n, {})) for n in names]
 
 
-def test_nudge_after_three_single_reads_then_every_six(monkeypatch):
-    got = _nudges(["grep"] * 15, monkeypatch)
-    assert [i + 1 for i, hit in enumerate(got) if hit] == [3, 9, 15]
+def test_nudge_after_five_single_reads_then_every_ten(monkeypatch):
+    got = _nudges(["grep"] * 25, monkeypatch)
+    assert [i + 1 for i, hit in enumerate(got) if hit] == [5, 15, 25]
 
 
 def test_nudge_count_restarts_after_a_script_or_an_edit_not_bookkeeping(monkeypatch):
-    got = _nudges(["grep", "grep", "plan_progress", "read_lines",
-                   "run_script", "grep", "grep", "file_patch", "grep", "grep", "grep"],
+    got = _nudges(["grep", "grep", "plan_progress", "read_lines", "grep", "find",
+                   "run_script", "grep", "grep", "grep", "grep", "file_patch",
+                   "grep", "grep", "grep", "grep", "grep"],
                   monkeypatch)
-    assert [i for i, hit in enumerate(got) if hit] == [3, 10]
+    assert [i for i, hit in enumerate(got) if hit] == [5, 16]
 
 
 def test_no_nudge_when_code_mode_is_off_or_the_nudge_is(monkeypatch):
