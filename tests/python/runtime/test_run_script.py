@@ -453,3 +453,30 @@ def test_new_script_output_counts_as_progress_once():
     _record_read(st, "run_script", "sig-1", res, True, {"code": "x"})
     assert st.reads_new == 1
     assert not st.read_sigs_seen      # never skipped later as a duplicate read
+
+
+# ── the nudge toward run_script ────────────────────────────────────────────
+
+def _nudges(names, monkeypatch, mode="on"):
+    from aiforge_core.runtime.chat_agent._turn import _script_nudge
+    monkeypatch.setenv("AIFORGE_CHAT_CODE_MODE", mode)
+    st = SimpleNamespace(native_on=True)
+    return [bool(_script_nudge.note(st, n, {})) for n in names]
+
+
+def test_nudge_after_three_single_reads_then_every_six(monkeypatch):
+    got = _nudges(["grep"] * 15, monkeypatch)
+    assert [i + 1 for i, hit in enumerate(got) if hit] == [3, 9, 15]
+
+
+def test_nudge_count_restarts_after_a_script_or_an_edit_not_bookkeeping(monkeypatch):
+    got = _nudges(["grep", "grep", "plan_progress", "read_lines",
+                   "run_script", "grep", "grep", "file_patch", "grep", "grep", "grep"],
+                  monkeypatch)
+    assert [i for i, hit in enumerate(got) if hit] == [3, 10]
+
+
+def test_no_nudge_when_code_mode_is_off_or_the_nudge_is(monkeypatch):
+    assert not any(_nudges(["grep"] * 6, monkeypatch, mode="off"))
+    monkeypatch.setenv("AIFORGE_CHAT_SCRIPT_NUDGE", "0")
+    assert not any(_nudges(["grep"] * 6, monkeypatch))

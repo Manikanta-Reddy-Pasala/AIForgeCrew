@@ -2,10 +2,13 @@
 
 Offering the tool was not enough. On the first benchmark run with it offered
 the model made 81 reads, one per step, and no script: each of those steps
-re-read the whole conversation. After :data:`EVERY` single reads in a row
-(and every ``2 * EVERY`` after that) the observation says so, with a short
-example. A run_script call, an edit or a command starts the count again;
-plan bookkeeping does not. Off switch: ``AIFORGE_CHAT_SCRIPT_NUDGE=0``.
+re-read the whole conversation. Replays of recorded requests
+(``scripts/script_adoption_probe.py``): with no note 0 of 6 next calls were
+run_script, with a soft note and an example 1 of 6, with this directive note
+2 of 6 early in a run. After :data:`EVERY` single reads in a row
+(and every ``2 * EVERY`` after that) the observation says so. A run_script
+call, an edit or a command starts the count again; plan bookkeeping does
+not. Off switch: ``AIFORGE_CHAT_SCRIPT_NUDGE=0``.
 """
 from __future__ import annotations
 
@@ -15,13 +18,11 @@ import os
 EVERY = 3
 
 NOTE = (
-    "[harness — not the user] {n} reads in a row, one per step, and every step "
-    "re-reads this whole conversation. Do the reads you still need in ONE "
-    "run_script call that makes them all and prints only the lines that "
-    "matter. For example:\n"
-    "run_script(code=\"for p in ['src/a.py', 'src/b.py']:\\n"
-    "    print(p, text(t.grep('def total', p))[:600])\\n"
-    "print(text(t.read_lines('src/c.py', 40, 120)))\")")
+    "[harness — not the user] {n} single reads in a row, each one a full step "
+    "that re-reads this whole conversation. Your next step must be ONE "
+    "run_script call that makes all the reads you still need (t.grep, "
+    "t.read_lines, t.file_read, t.find) and prints only the lines that matter. "
+    "Do not call grep, read_lines, file_read or find directly in your next step.")
 
 
 def _on() -> bool:

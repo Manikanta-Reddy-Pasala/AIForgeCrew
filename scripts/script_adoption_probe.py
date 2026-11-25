@@ -100,19 +100,38 @@ def main(argv=None) -> int:
     ap.add_argument("--max-requests", type=int, default=8)
     ap.add_argument("--min-reads", type=int, default=2)
     ap.add_argument("--timeout", type=int, default=600)
+    ap.add_argument("--note", action="append", default=[],
+                    help="extra note variant (a file path or text; {n} = reads); repeatable")
+    ap.add_argument("--no-as-is", action="store_true", help="skip the recorded request")
+    ap.add_argument("--narrow", action="store_true",
+                    help="also try each note with the single read tools taken out of "
+                         "the tool list for that step")
     a = ap.parse_args(argv)
     picked = candidates(a.requests, a.min_reads, a.max_requests)
     if not picked:
         print("no recorded request offers run_script after enough single reads",
               file=sys.stderr)
         return 1
-    totals = {"as-is": collections.Counter(), "nudge": collections.Counter()}
+    import os
+    notes = {"nudge": NOTE}
+    for k, v in enumerate(a.note, 1):
+        if os.path.isfile(v):
+            with open(v, encoding="utf-8") as fh:
+                v = fh.read()
+        notes[f"note{k}"] = v
+    names = ([] if a.no_as_is else ["as-is"]) + list(notes)
+    if a.narrow:
+        names += [k + "+narrow" for k in notes]
+    totals = {name: collections.Counter() for name in names}
     for i, (body, n) in enumerate(picked):
-        variants = {
-            "as-is": body,
-            "nudge": {**body, "messages": [*body["messages"],
-                                           {"role": "user", "content": NOTE.format(n=n)}]},
-        }
+        variants = {"as-is": body} if not a.no_as_is else {}
+        for key, text in notes.items():
+            msgs = [*body["messages"], {"role": "user", "content": text.replace("{n}", str(n))}]
+            variants[key] = {**body, "messages": msgs}
+            if a.narrow:
+                tools = [t for t in body.get("tools") or []
+                         if (t.get("function") or {}).get("name") not in SCRIPT_TOOLS]
+                variants[key + "+narrow"] = {**body, "messages": msgs, "tools": tools}
         for name, req in variants.items():
             for _ in range(a.samples):
                 try:
