@@ -72,18 +72,21 @@ SCRIPT_TOOLS: dict[str, tuple[str, ...]] = {
     "codegraph_impact": ("symbol", "path"),
     "memory_lookup": ("query",),
     "skill_search": ("query",),
-    # served here, not a chat tool: os.walk in one call (see _walk_tree)
+    # served here, not chat tools: os.walk in one call (see _walk_tree) and
+    # Java dependency classes read from jars (_java_deps)
     "walk_tree": ("path",),
+    "dep_find": ("name", "path"),
+    "dep_class": ("name", "path"),
 }
 #: Script tools this module serves itself (no TOOLS entry); each is judged by
 #: the tool policy as the chat tool named here.
-_INTERNAL = {"walk_tree": "list_dir"}
+_INTERNAL = {"walk_tree": "list_dir", "dep_find": "list_dir", "dep_class": "file_read"}
 #: Most entries one walk_tree call returns.
 _MAX_WALK = 3000
 
 #: What `import` may name: each maps to a ready-made namespace in the child.
 PROVIDED_MODULES = frozenset({"re", "json", "collections", "itertools", "math", "os",
-                              "lib"})
+                              "lib", "t"})
 
 #: Names a script may not use at all (most are not given to it anyway; naming
 #: them here turns a NameError into a clear message before anything runs).
@@ -456,6 +459,7 @@ def _main():
         def value(self):
             return "".join(self.parts)
 
+    t.text = text                     # the model also writes t.text(r)
     buf = Capped()
     ns = types.SimpleNamespace
     import posixpath
@@ -550,7 +554,7 @@ def _main():
 
     def script_import(name, globals=None, locals=None, fromlist=(), level=0):
         root = name.split(".")[0]
-        if level or root not in names or root in ("t", "text", "keep"):
+        if level or root not in names or root in ("text", "keep"):
             raise ImportError("import %s is not available in a script" % name)
         return names[root]
 
@@ -846,8 +850,14 @@ def _run_inner(name: str, args, cwd: str) -> tuple[dict, dict]:
                 call_args[key] = max(1, min(int(call_args[key]), _MAX_LIMIT))
             except (TypeError, ValueError):
                 call_args.pop(key)
-    if name in _INTERNAL:
+    if name == "walk_tree":
         result = _walk_tree(call_args, cwd)
+    elif name in ("dep_find", "dep_class"):
+        from . import _java_deps
+        try:
+            result = getattr(_java_deps, name)(call_args, cwd)
+        except Exception as exc:  # noqa: BLE001 — a bad jar never stops the script
+            result = {"ok": False, "error": f"{name} failed: {exc}"}
     else:
         result = _invoke_tool(TOOLS[name], name, call_args, cwd)
     record["ok"] = bool(result.get("ok", True)) if isinstance(result, dict) else True

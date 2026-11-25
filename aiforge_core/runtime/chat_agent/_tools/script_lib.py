@@ -277,3 +277,23 @@ def tests_for(path, root="."):
         if "#[cfg(test)]" in src:
             found.append(str(path) + " (has #[cfg(test)] tests inside)")
     return found
+
+
+def dep_find(name, path="."):
+    """Java: classes named ``name`` in the project's jars and the local Maven
+    repository: ``[(class, artifact, version, project_uses), ...]``."""
+    got = t.dep_find(name, path)
+    return [(m["class"], m["artifact"], m["version"], m["project_uses"])
+            for m in got.get("matches") or []]
+
+
+def dep_class(name, path="."):
+    """Java: a dependency class as the project uses it (fields, methods,
+    signatures), read from its jar: javap without a shell."""
+    got = t.dep_class(name, path)
+    if not got.get("ok"):
+        return "not found: " + str(got.get("error"))
+    head = f"// {got['class']} from {got['artifact']}:{got['version']}"
+    if got.get("other_versions"):
+        head += f" (also in the repository: {', '.join(got['other_versions'])})"
+    return head + "\n" + got["content"]

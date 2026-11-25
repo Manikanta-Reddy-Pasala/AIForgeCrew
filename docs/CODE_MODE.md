@@ -87,6 +87,12 @@ Code: `chat_agent/_tools/_script.py`, tests `tests/python/runtime/test_run_scrip
   source is `_tools/script_lib.py`: plain Python on the script's own names,
   sent to the child and run there, so it reads only through the tools. Other
   parts of AIForge can reuse the same helpers.
+- Java dependencies: `lib.dep_find(name)` / `lib.dep_class(name)` read the
+  project's jars and `~/.m2` directly (no program run): which artifact and
+  version hold a class, and its fields and method signatures (generics
+  kept) in the version the project's pom.xml asks for. The benchmark runs
+  had spent 95 shell calls on `unzip -l`, `javap` and `jar tf` for this.
+  1.7 s to index 1,355 jars once, 0.13 s per class after.
 - Kept helpers: when no `lib` helper does what it needs, the model writes a
   function in its script and calls `keep(fn)`. If the script succeeds, the
   function has a docstring, passes the script checks and stands alone (reads
