@@ -923,6 +923,18 @@ def _record_read(st, name, sig, result, _long_chain_help, args=None):
     """Count a landed READ as new progress the first time its signature is seen
     (feeds the extension budget), and remember it for the duplicate-read guard."""
     from ._probe_guard import is_shell_read as _shell_read
+    if name == "run_script":
+        # New lines in a script's output are new knowledge (the extension
+        # budget). Not remembered for the duplicate-read guard: the script
+        # printed only part of what it read.
+        if (isinstance(result, dict) and result.get("ok")
+                and sig not in st.read_sigs_ever):
+            if read_is_news(st, {"output": result.get("output") or ""}):
+                st.reads_new += 1
+            st.read_sigs_ever[sig] = True
+            while len(st.read_sigs_ever) > _ACTION_SIG_MAX:
+                st.read_sigs_ever.popitem(last=False)
+        return
     shell_read = name not in _READ_OBS_TOOLS and _shell_read(args, name)
     if ((name in _READ_OBS_TOOLS or shell_read) and not (
             isinstance(result, dict) and result.get("ok") is False)):
@@ -1120,6 +1132,9 @@ def _post_tool(st, name, args, result, cwd, sig, n, _long_chain_help, _bundle):
     _obs_cap = _MAX_OBS_READ if (
         name in _READ_OBS_TOOLS or carries_fresh_body(name, model_result)
     ) else (_MAX_OBS_TEST if _test_run else _MAX_OBS)
+    if name == "run_script":
+        from .._tools._script import out_chars as _script_chars
+        _obs_cap = max(_obs_cap, _script_chars() + 1500)
     if _test_run and isinstance(model_result, dict) \
             and isinstance(model_result.get("stdout"), str):
         # (what the model reads; the UI event above had the whole output)
@@ -1209,7 +1224,7 @@ def _post_tool(st, name, args, result, cwd, sig, n, _long_chain_help, _bundle):
     if seen:
         _notes.append(seen[1])
     if name == "run_script" and isinstance(result, dict):
-        st.script_reads = int(result.get("n_calls") or 0)
+        st.script_reads = int(result.get("n_reads") or 0)
     try:
         from ._probe_guard import note as _probe_note
         _probe = _probe_note(st, name, args)

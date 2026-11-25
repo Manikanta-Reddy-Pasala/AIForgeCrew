@@ -75,6 +75,8 @@ def _kind(name: str, args) -> str:
             if cmd in EDITOR_READONLY_CMDS:
                 return "read"
         return "edit"
+    if name == "run_script":
+        return "read"
     if name in _command_tools() or name.startswith("run_"):
         return "command"
     return "read" if name.startswith(("file_read", "read_", "list_", "grep",

@@ -1,7 +1,8 @@
 # Fewer model calls per chat turn: batching and a script tool
 
 Status: Phase 0 measured. Phase 1a dropped (see below). Phase 1b (`run_script`)
-built, off by default (`AIFORGE_CHAT_CODE_MODE=off`); bench pending.
+built and reviewed twice, off by default (`AIFORGE_CHAT_CODE_MODE=off`); bench
+pending.
 
 ## Problem
 
@@ -55,8 +56,7 @@ One change at a time, each benched against main on nuc with new tags.
 Dropped before building: the system prompt has asked for several reads per
 reply since `BATCH_READS_RULE` was added, and the model still sent one call per
 reply in 1,016 of 1,018 benchmark replies. Wider batching only helps when a
-reply carries several calls, so it would rarely run. The read-only shell check
-it needed (`chat_agent/_readonly_shell.py`) is used by `run_script`'s `t.sh`.
+reply carries several calls, so it would rarely run.
 
 Original plan:
 
@@ -71,27 +71,83 @@ Original plan:
 
 Code: `chat_agent/_tools/_script.py`, tests `tests/python/runtime/test_run_script.py`.
 
-- The model writes short Python; tools are functions on `t`
-  (`t.grep`, `t.read_lines`, `t.git_log`, `t.sh` for read-only lines,
-  `t.codegraph_callers`, `t.memory_lookup`).
-- A child process runs it (the docker sandbox when on). Each tool call goes
-  over JSON lines on stdio back to the parent and through `_invoke_tool`, so
-  scope, approval, hooks and trace all still apply.
-- Only what the script prints comes back (capped near 8K chars).
-- Limits: 30 inner calls, 60 s, a deadline check between calls.
-- The probe guard counts every read a script made toward its read streak.
-  A script's reads are not marked as already seen, so the duplicate-read
-  guard never skips a later direct read of a file the script only printed
-  part of.
-- Read-only by construction: no `open`/`exec`/`eval`, no dunder or frame
-  attributes, imports from pure modules only (checked on the syntax tree and
-  again by the child's builtins), `RLIMIT_FSIZE` 0, an environment with no
-  secrets. This stops mistakes, not hostile code; under `AIFORGE_SANDBOX` the
-  box is the boundary.
-- Off by default: `AIFORGE_CHAT_CODE_MODE=off|auto|on`; `auto` only with native
-  tool calling. No model names in code.
-- Pass: calls and tokens in each drop by 30% or more against Phase 1a, and
-  score is at least the baseline on every job.
+- The model writes short Python. The read tools are functions on `t`:
+  `t.grep`, `t.read_lines`, `t.file_read`, `t.read_files`, `t.list_dir`,
+  `t.find`, `t.git_*`, `t.code_search`, `t.codegraph_*`, `t.memory_lookup`,
+  `t.skill_search`. `text(r)` gives a result's text. There is no shell and no
+  write tool.
+- A child process runs the script. Each tool call goes over JSON lines on
+  stdio back to the parent and runs through `_invoke_tool`, only when the tool
+  policy allows it outright and no PreToolUse hook watches it.
+- Every string in a call's arguments is checked as a path (split like a
+  `paths` string, resolved against the session folder and the workspace
+  root, with and without `~`, case-insensitive on macOS). Refused: `/proc`,
+  `/sys`, `/dev`, `/run/secrets`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`,
+  `~/.docker`, `~/.netrc` and other credential files, AIForge's config and
+  security folders (its `chat-workspaces` and `chat-worktrees` stay open).
+  grep, find and code search are refused on a folder that holds one of
+  those. Direct read tools are not limited this way; a script is, because
+  the model sees only a summary of its calls.
+- The model reads the printed output (capped at 8K chars, in the child) and
+  one line naming the calls made; the calls' arguments stay in the trace.
+- A refused inner call raises an exception the script may catch
+  (`except Exception`) and go on.
+- Limits: 30 tool calls and 60 s. At the call limit, or a call asked for in
+  the last 3 s, the script is told to stop and its printed output is kept.
+  A script that computes past 60 s without calling a tool is killed and its
+  output is lost. A tool call already running is not cut short.
+- The probe guard counts every read the script made toward its read streak.
+  New lines in a script's output count as progress for the turn budget. A
+  script's reads are not marked as already seen, so the duplicate-read guard
+  never skips a later direct read of a file the script printed only part of.
+- Off by default: `AIFORGE_CHAT_CODE_MODE=off|auto|on`. `auto` decides only
+  whether the tool is offered (native tool calling); a text-protocol call to
+  it still runs. No model names in code.
+- Pass: calls and tokens in each drop by 30% or more against main, and score
+  is at least the baseline on every job.
+
+#### How a script is kept to reading
+
+Two layers, so a gap in one does not open the box:
+
+1. **Operating system (required).** Before the script runs, the child takes
+   away its own right to write files, run programs and open TCP connections:
+   - Linux: Landlock (no file writes, no exec, no ioctl on devices) plus a
+     seccomp filter that makes `socket()` fail, so no UDP, TCP or unix socket
+     either. The child runs in its own session.
+   - macOS: a deny-by-default `sandbox-exec` profile: read files, run this
+     interpreter (and a framework build's `Python.app`), nothing else.
+   - Landlock needs kernel 5.13; the seccomp filter covers sockets on older
+     kernels too (x86_64 and arm64). Signals to other processes are scoped
+     from Landlock ABI 6.
+   - Inside Docker it works when the container's seccomp profile allows the
+     `landlock_*` syscalls (Docker's default does on current releases).
+   - Where no sandbox can be set up the tool refuses, unless
+     `AIFORGE_SANDBOX=1` (the AIForge docker box is the boundary; Landlock is
+     then tried but optional) or the operator sets
+     `AIFORGE_CHAT_SCRIPT_SANDBOX=off`.
+   - Checked: nuc (Ubuntu 24.04, kernel 7.0, Landlock ABI 8); Landlock also
+     inside Docker there. macOS 27 with a venv on a uv-managed Python and with
+     Homebrew's framework Python 3.14. Apple's `/usr/bin/python3` stub (3.9,
+     below AIForge's 3.11) re-executes another binary and is refused with
+     "sandbox-exec failed". The child also gets no environment
+   secrets, `RLIMIT_FSIZE` 0, a CPU limit, and on Linux a 1 GB address space.
+2. **Language.** No imports, classes, `match`, async code, `open`/`exec`/`eval`/
+   `getattr`, names or attributes starting with `_` (the bare `_` placeholder
+   is allowed), frame attributes or `.format` (f-strings work). `re`, `json` and `collections` are namespaces holding only
+   functions and types; `math` and `itertools` are given as they are. A
+   module would lead to `sys` through its own attributes (`fnmatch.os`), so no
+   module that has module attributes is handed over.
+
+The first version had neither layer right: reviews found escapes through
+allowed modules, `functools.update_wrapper` on a class, format strings, a
+`t.sh` whose "read-only" shell check accepted lines that write, and later
+`paths` strings and dicts past the path check, `match` patterns reading `_`
+attributes, and an allow-by-default macOS profile. Each payload is a
+regression test.
+
+Inner tool calls run in the AIForge process, not in the sandbox: a script
+reads what a direct read tool call could read, nothing more.
 
 ### Not now
 
@@ -104,8 +160,10 @@ been measured.
 |---|---|---|
 | `AIFORGE_CHAT_CODE_MODE` | `off` | `on`, or `auto` (only with native tool calling) offers `run_script` |
 | `AIFORGE_CHAT_SCRIPT_MAX_CALLS` | 30 | tool calls per script |
-| `AIFORGE_CHAT_SCRIPT_WALL_S` | 60 | seconds per script, tool calls included |
+| `AIFORGE_CHAT_SCRIPT_WALL_S` | 60 | seconds per script; no tool call starts in the last 3 s, a running one is not cut |
 | `AIFORGE_CHAT_SCRIPT_OUT_CHARS` | 8000 | printed characters returned |
+| `AIFORGE_SANDBOX` | unset | `1` in the AIForge docker box: scripts run even where no OS sandbox can be set up |
+| `AIFORGE_CHAT_SCRIPT_SANDBOX` | `auto` | `off` runs scripts without the OS sandbox (operator choice) |
 
 ## Re-running Phase 0
 

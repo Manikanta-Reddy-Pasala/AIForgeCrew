@@ -1,19 +1,58 @@
-"""run_script: several reads in one model call, read-only, off by default."""
+"""run_script: several reads in one model call, read-only, off by default.
+
+The payloads in the "refused" lists come from two reviews of the first
+version, which escaped through allowed modules (``fnmatch.os``,
+``re.enum.sys``), ``functools.update_wrapper`` with a class body, format
+strings and ``t.sh`` shell lines. Each must stay refused.
+"""
 from __future__ import annotations
 
+import collections
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
 
-from aiforge_core.runtime.chat_agent._readonly_shell import readonly_pipeline
 from aiforge_core.runtime.chat_agent._tools import _script
-from aiforge_core.runtime.chat_agent._tools._script import _t_run_script, check_script
+from aiforge_core.runtime.chat_agent._tools._script import (
+    _t_run_script,
+    check_script,
+    render_script_result,
+)
+
+
+@pytest.fixture(scope="session")
+def sandbox_works(tmp_path_factory):
+    """Whether this machine can run a script inside the OS sandbox (an old
+    kernel, Landlock off, or a seccomp profile without landlock_* cannot)."""
+    mp = pytest.MonkeyPatch()
+    mp.setenv("AIFORGE_CHAT_CODE_MODE", "on")
+    mp.delenv("AIFORGE_CHAT_SCRIPT_SANDBOX", raising=False)
+    try:
+        res = _t_run_script({"code": "print(1)"}, str(tmp_path_factory.mktemp("probe")))
+    finally:
+        mp.undo()
+    return bool(res.get("ok"))
+
+
+def _landlock_abi() -> int:
+    import ctypes
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.syscall.restype = ctypes.c_long
+        return int(libc.syscall(444, None, ctypes.c_size_t(0), ctypes.c_uint32(1)))
+    except Exception:  # noqa: BLE001
+        return -1
 
 
 @pytest.fixture
-def repo(tmp_path, monkeypatch):
+def repo(tmp_path, monkeypatch, sandbox_works):
     monkeypatch.setenv("AIFORGE_CHAT_CODE_MODE", "on")
+    if sandbox_works:
+        monkeypatch.delenv("AIFORGE_CHAT_SCRIPT_SANDBOX", raising=False)
+    else:   # the tool's own behaviour is still tested; the OS test skips
+        monkeypatch.setenv("AIFORGE_CHAT_SCRIPT_SANDBOX", "off")
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "a.py").write_text(
         "def parse_x():\n    raise ValueError('x')\n\ndef helper():\n    return 1\n")
@@ -23,34 +62,62 @@ def repo(tmp_path, monkeypatch):
     return tmp_path
 
 
-# ── the syntax check ───────────────────────────────────────────────────────
+# ── the language layer ─────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("code", [
-    "open('x', 'w').write('y')",
-    "import os",
-    "import subprocess",
-    "from pathlib import Path",
-    "import operator",
-    "import string",
+    # imports of any kind (allowed modules led to os/sys)
+    "import fnmatch\nfnmatch.os.mkdir('/tmp/x')",
+    "import statistics",
+    "import json.tool as j",
+    "import re\nre.enum",
+    "import functools",
+    "from collections import Counter",
+    "from . import x",
+    # class bodies (a __setattr__ read __globals__ through update_wrapper)
+    "class W:\n    def setattr(self, k, v):\n        pass",
+    "def __setattr__(self, k, v):\n    pass",
+    "def _hidden():\n    pass",
+    "f = lambda _x: _x",
+    "print(_x=1)",
+    # attribute and name tricks
     "().__class__",
-    "x = (i for i in []); x.gi_frame",
+    "x = (i for i in [])\nx.gi_frame",
+    "'{0.__globals__}'.format(text)",
+    "'{0}'.format_map({})",
+    "f'{text.__globals__}'",
+    "getattr(t, 'grep')",
+    "type(1)",
+    "open('x', 'w').write('y')",
     "eval('1')",
     "exec('1')",
-    "getattr(t, 'grep')",
     "__import__('os')",
-    "def f():\n    global y\n",
-    "from . import x",
+    "def f():\n    global y",
+    "async def f():\n    pass",
+    # round 2: pattern matching read `_` attributes; except-as bound `_` names
+    "match 5:\n    case int(__class__=c):\n        print(c)",
+    "try:\n    pass\nexcept Exception as __builtins__:\n    pass",
 ])
-def test_check_script_refuses_what_could_write_or_escape(code):
+def test_check_script_refuses_escapes(code):
     assert check_script(code)
 
 
+@pytest.mark.parametrize("code", [
+    "for _ in range(3):\n    pass",
+    "a, _ = 'x:y'.split(':', 1)",
+    "f = lambda _: 0",
+    "try:\n    pass\nexcept Exception as _:\n    pass",
+])
+def test_the_bare_underscore_placeholder_is_allowed(code):
+    assert check_script(code) is None
+
+
 def test_check_script_accepts_a_plain_read_script():
-    code = ("import re, collections\n"
-            "hits = text(t.grep('def ', 'src'))\n"
+    code = ("hits = text(t.grep('def ', 'src'))\n"
             "c = collections.Counter(l.split(':')[0] for l in hits.splitlines())\n"
-            "class E(Exception):\n    pass\n"
-            "print(c.most_common(3))\n")
+            "rx = re.compile(r'def (\\w+)')\n"
+            "def names(s):\n    return rx.findall(s)\n"
+            "print(json.dumps(c.most_common(3)), math.sqrt(4), names(hits))\n"
+            "print(list(itertools.islice(range(10), 3)))\n")
     assert check_script(code) is None
 
 
@@ -59,43 +126,70 @@ def test_empty_and_broken_scripts_are_explained():
     assert "syntax error" in check_script("def (")
 
 
-# ── the read-only shell check ──────────────────────────────────────────────
+# ── the operating-system layer ─────────────────────────────────────────────
 
-@pytest.mark.parametrize("cmd", [
-    "cd /r && grep -n foo src/a.rs | head -20",
-    "grep -in foo a.txt",
-    "grep -o 'x[0-9]' a.txt",
-    "cd /r && git diff --stat 2>&1",
-    "jar tf lib.jar | grep Model",
-    "cd /r && sed -n '10,40p' a.java",
-    "find . -name '*.kt' 2>/dev/null | xargs grep -l Foo",
-    "cd /r && timeout 30 cat a.txt",
-    "tail -n 50 build.log",
-])
-def test_readonly_pipeline_accepts_reads(cmd):
-    assert readonly_pipeline(cmd)
+@pytest.mark.skipif(sys.platform not in ("linux", "darwin"), reason="no OS sandbox here")
+def test_os_sandbox_stops_writes_exec_and_network(repo, monkeypatch, sandbox_works):
+    """Loosen the language layer (test-only monkeypatch) and check the OS
+    still refuses: a script that got past the first layer still cannot
+    write, run a program or (Landlock ABI 4+, or macOS) open a TCP
+    connection."""
+    if not sandbox_works:
+        pytest.skip("no OS sandbox on this machine")
+    if sys.platform == "linux" and _landlock_abi() < 1:
+        pytest.skip("Landlock unavailable: only AIFORGE_SANDBOX=1 lets scripts run here")
+    import socket
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    port = server.getsockname()[1]
+    monkeypatch.setattr(_script, "check_script", lambda code: None)
+    monkeypatch.setattr(_script, "SAFE_BUILTINS",
+                        _script.SAFE_BUILTINS + ("open", "__import__", "OSError"))
+    code = (
+        "def attempt(fn):\n"
+        "    try:\n        fn()\n        return 'ALLOWED'\n"
+        "    except Exception:\n        return 'refused'\n"
+        "def write():\n    open('written.txt', 'w').write('x')\n"
+        "def spawn():\n    __import__('subprocess').run(['true'])\n"
+        "def connect():\n"
+        f"    __import__('socket').create_connection(('127.0.0.1', {port}), timeout=2)\n"
+        "print('write', attempt(write))\n"
+        "print('spawn', attempt(spawn))\n"
+        "print('connect', attempt(connect))\n"
+        "def udp():\n    __import__('socket').socket(2, 2)\n"
+        "def unix():\n    __import__('socket').socket(1, 1)\n"
+        "print('udp', attempt(udp))\n"
+        "print('unix', attempt(unix))\n")
+    try:
+        res = _t_run_script({"code": code}, str(repo))
+    finally:
+        server.close()
+    assert res["ok"], res
+    assert "write refused" in res["output"], res["output"]
+    assert "spawn refused" in res["output"], res["output"]
+    if sys.platform == "darwin" or _landlock_abi() >= 4:
+        assert "connect refused" in res["output"], res["output"]
+    if sys.platform == "linux":      # seccomp: no new socket of any kind
+        assert "udp refused" in res["output"] and "unix refused" in res["output"], \
+            res["output"]
+    assert not (repo / "written.txt").exists()
 
 
-@pytest.mark.parametrize("cmd", [
-    "cd /r && mvn -q test",
-    "sed -i 's/a/b/' f",
-    "sed -ni 'p' f",
-    "sed -n 'w out.txt' f",
-    "cat a > b",
-    "cd /r && rm -rf target",
-    "find . -name x -delete",
-    "find . -exec rm {} ;",
-    "git checkout -- f",
-    "echo $(whoami)",
-    "sort -o out.txt in.txt",
-    "jar xf lib.jar",
-    "tail -f app.log",
-    "ls | xargs rm",
-    "python3 -c 'print(1)'",
-    "",
-])
-def test_readonly_pipeline_refuses_writes_and_unknown_programs(cmd):
-    assert not readonly_pipeline(cmd)
+def test_macos_profile_quotes_paths(monkeypatch):
+    monkeypatch.setattr(sys, "executable", '/opt/py"x/bin/python3')
+    profile = _script._macos_profile()
+    assert 'py\\"x' in profile and profile.startswith("(version 1)(deny default)")
+
+
+def test_no_sandbox_means_no_script(repo, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("AIFORGE_SANDBOX", raising=False)
+    monkeypatch.delenv("AIFORGE_CHAT_SCRIPT_SANDBOX", raising=False)
+    res = _t_run_script({"code": "print(1)"}, str(repo))
+    assert not res["ok"] and "needs an OS sandbox" in res["error"]
+    monkeypatch.setenv("AIFORGE_SANDBOX", "1")
+    assert _script._sandbox() == ([], "none", True)
 
 
 # ── running a script ───────────────────────────────────────────────────────
@@ -104,15 +198,15 @@ def test_script_reads_through_the_tools_and_returns_only_its_output(repo):
     code = ("hits = text(t.grep('parse_x', 'src'))\n"
             "files = sorted({l.split(':')[0] for l in hits.splitlines() if ':' in l})\n"
             "print('files', len(files))\n"
-            "print(text(t.sh('cat notes.txt | head -1')).strip())\n")
+            "print(text(t.read_lines('notes.txt', 1, 1)).strip())\n")
     res = _t_run_script({"code": code}, str(repo))
     assert res["ok"], res
     assert "files 2" in res["output"]
     assert "first line" in res["output"]
     assert "second line" not in res["output"]
-    assert res["n_calls"] == 2
-    assert [c["tool"] for c in res["calls"]] == ["grep", "run_command"]
-    assert all(c["ok"] for c in res["calls"])
+    assert res["n_calls"] == res["n_reads"] == 2
+    assert [c["tool"] for c in res["calls"]] == ["grep", "read_lines"]
+    assert res["summary"].startswith("2 tool calls")
 
 
 def test_positional_args_map_to_the_tool_params(repo):
@@ -123,31 +217,84 @@ def test_positional_args_map_to_the_tool_params(repo):
     assert res["calls"][0]["args"] == {"path": "src/a.py", "start": 1, "end": 2}
 
 
-def test_a_writing_shell_line_is_refused_and_the_script_can_go_on(repo):
-    code = ("try:\n    t.sh('rm -rf src')\n"
+@pytest.mark.parametrize("name,args", [
+    ("file_read", {"path": "/proc/self/environ"}),
+    ("read_files", {"paths": "README.md,/proc/self/environ"}),
+    ("read_files", {"paths": "x\n/proc/self/environ"}),
+    ("read_files", {"paths": {"/proc/self/environ": 1}}),
+    ("read_files", {"path": {"/proc/self/environ": 1}}),
+    ("file_read", {"path": "~/.ssh/id_ed25519"}),
+    ("read_files", {"paths": ["~/.aws/credentials"]}),
+    ("grep", {"pattern": "KEY", "path": "~"}),
+    ("find", {"name": "id_rsa"}),
+    ("file_read", {"path": object()}),
+])
+def test_private_paths_are_refused(repo, monkeypatch, name, args):
+    monkeypatch.setattr(_script, "_bases", lambda cwd: [str(repo), "/"])
+    assert _script._path_refusal(name, args, str(repo))
+
+
+def test_workspace_root_relative_paths_are_checked(repo, monkeypatch):
+    monkeypatch.setattr(_script, "_bases", lambda cwd: [str(repo), "/"])
+    assert _script._path_refusal("grep", {"pattern": "K", "path": "proc/self/environ"},
+                                 str(repo))
+
+
+def test_ordinary_paths_and_chat_workspaces_are_allowed(repo, monkeypatch, tmp_path_factory):
+    cfg = tmp_path_factory.mktemp("cfg")
+    monkeypatch.setenv("AIFORGE_CONFIG_DIR", str(cfg))
+    work = cfg / "chat-workspaces" / "session-1"
+    work.mkdir(parents=True)
+    assert _script._path_refusal("grep", {"pattern": "def", "path": "src"}, str(repo)) is None
+    assert _script._path_refusal("read_files", {"paths": ["src/a.py", "src/b.py"]},
+                                 str(repo)) is None
+    assert _script._path_refusal("grep", {"pattern": "x"}, str(work)) is None
+    assert _script._path_refusal("file_read", {"path": str(cfg / "aiforge.db")},
+                                 str(work))
+
+
+def test_private_paths_ignore_case_on_macos(repo, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert _script._path_refusal("file_read", {"path": "/DEV/fd/3"}, str(repo))
+
+
+def test_there_is_no_shell_and_no_write_tool(repo):
+    for code in ("t.sh('rm -rf src')", "t.run_command('ls')", "t.file_write('x', 'y')"):
+        res = _t_run_script({"code": code}, str(repo))
+        assert not res["ok"] and "AttributeError" in res["error"], res
+    assert (repo / "src" / "a.py").exists()
+
+
+def test_private_paths_are_refused_and_the_script_can_go_on(repo):
+    code = ("try:\n    t.file_read('/proc/self/environ')\n"
             "except Exception as e:\n    print('refused:', e)\n"
             "print('still here')\n")
     res = _t_run_script({"code": code}, str(repo))
     assert res["ok"], res
     assert "refused:" in res["output"] and "still here" in res["output"]
-    assert res["calls"][0]["ok"] is False and res["calls"][0]["refused"]
-    assert (repo / "src" / "a.py").exists()
+    assert res["n_calls"] == 1 and res["n_reads"] == 0
+    assert "1 refused" in res["summary"]
 
 
-def test_a_tool_outside_the_script_list_is_refused(repo):
-    res = _t_run_script({"code": "t.file_write('x.txt', 'y')"}, str(repo))
-    assert not res["ok"]
-    assert "no tool t.file_write" in res["error"]
-    assert not (repo / "x.txt").exists()
-
-
-def test_call_limit(repo, monkeypatch):
+def test_the_call_limit_stops_the_script_and_keeps_its_output(repo, monkeypatch):
     monkeypatch.setenv("AIFORGE_CHAT_SCRIPT_MAX_CALLS", "2")
-    code = "for i in range(3):\n    t.list_dir('.')\n"
+    code = ("print('before')\n"
+            "for i in range(100000):\n"
+            "    try:\n        t.list_dir('.')\n"
+            "    except Exception:\n        pass\n")
     res = _t_run_script({"code": code}, str(repo))
-    assert not res["ok"]
-    assert "call limit" in res["error"]
-    assert res["n_calls"] == 3 and res["calls"][-1]["ok"] is False
+    assert not res["ok"] and "call limit" in res["error"]
+    assert "before" in res["output"]
+    assert res["n_calls"] == 2 and res["n_reads"] == 2
+
+
+def test_calls_near_the_deadline_stop_the_script_and_keep_its_output(repo, monkeypatch):
+    monkeypatch.setenv("AIFORGE_CHAT_SCRIPT_WALL_S", "4")
+    monkeypatch.setenv("AIFORGE_CHAT_SCRIPT_MAX_CALLS", "100000")
+    code = "print('start')\nwhile True:\n    t.list_dir('.')\n"
+    res = _t_run_script({"code": code}, str(repo))
+    assert not res["ok"] and "time limit" in res["error"]
+    assert "start" in res["output"]
 
 
 def test_time_limit_stops_a_runaway_script(repo, monkeypatch):
@@ -162,18 +309,19 @@ def test_script_error_names_the_line(repo):
     assert "KeyError" in res["error"] and "line 2" in res["error"]
 
 
-def test_output_is_capped(repo, monkeypatch):
+def test_output_is_capped_in_the_child(repo, monkeypatch):
     monkeypatch.setenv("AIFORGE_CHAT_SCRIPT_OUT_CHARS", "50")
-    res = _t_run_script({"code": "print('x' * 500)"}, str(repo))
-    assert res["ok"] and "more chars cut" in res["output"]
+    res = _t_run_script({"code": "for i in range(200):\n    print('x' * 100000)\n"},
+                        str(repo))
+    assert res["ok"], res
+    assert "more chars cut" in res["output"]
     assert len(res["output"]) < 200
 
 
-def test_child_gets_no_secrets_from_the_environment(repo, monkeypatch):
+def test_child_gets_no_secrets_from_the_environment(monkeypatch):
     monkeypatch.setenv("AIFORGE_SECRET_TOKEN", "s3cr3t")
     env = _script._child_env()
-    assert "AIFORGE_SECRET_TOKEN" not in env and set(env) <= {
-        "PATH", "PYTHONIOENCODING", "LANG", "SYSTEMROOT"}
+    assert set(env) <= {"PATH", "LANG", "SYSTEMROOT"}
 
 
 def test_off_by_default(repo, monkeypatch):
@@ -191,10 +339,27 @@ def test_code_mode_setting(monkeypatch):
     assert _script.code_mode_on(native=False)
 
 
-# ── wiring ─────────────────────────────────────────────────────────────────
+# ── what the model and the loop see ────────────────────────────────────────
+
+def test_the_model_reads_plain_output_then_a_call_summary():
+    from aiforge_core.runtime.chat_agent._obs_text import render_observation
+    res = {"ok": True, "output": "line\n" * 2000, "summary": "3 tool calls (3×grep)",
+           "n_calls": 3, "n_reads": 3,
+           "calls": [{"tool": "grep", "args": {"pattern": "p" * 5000}}] * 3}
+    obs = render_observation("run_script", res, 20000)
+    assert obs.startswith("line\n") and obs.endswith("[3 tool calls (3×grep)]")
+    assert "pattern" not in obs
+    assert render_script_result({"ok": False, "error": "boom"}, 100) == "error: boom"
+    assert render_script_result({"ok": False, "error": "blocked", "next_step": "ask"},
+                                100) == "ask\nerror: blocked"
+    assert render_script_result({"output": "x" * 500}, 100).endswith("…[cut]")
+
 
 def test_offered_natively_only_when_on(monkeypatch):
-    from aiforge_core.runtime.chat_agent._tools._schemas import NATIVE_TOOL_SCHEMAS, filter_native
+    from aiforge_core.runtime.chat_agent._tools._schemas import (
+        NATIVE_TOOL_SCHEMAS,
+        filter_native,
+    )
 
     def names():
         return {s["function"]["name"]
@@ -207,10 +372,12 @@ def test_offered_natively_only_when_on(monkeypatch):
 
 def test_registered_read_only_and_allowed_by_policy():
     from aiforge_core.runtime.chat_agent._registry import _READONLY_TOOLS, TOOLS
+    from aiforge_core.runtime.chat_agent._turn._evidence import _kind
     from aiforge_core.runtime.tools import tool_policy
     assert "run_script" in TOOLS and "run_script" in _READONLY_TOOLS
     assert tool_policy.decide("run_script", {"code": "print(1)"})["policy"] \
         == tool_policy.ALLOW
+    assert _kind("run_script", {"code": "x"}) == "read"
 
 
 def test_probe_guard_counts_every_read_in_a_script():
@@ -222,3 +389,15 @@ def test_probe_guard_counts_every_read_in_a_script():
     assert st.read_streak == pg.READS_EVERY + 2
     assert " reads in a row" in note
     assert st.script_reads == 0
+
+
+def test_new_script_output_counts_as_progress_once():
+    from aiforge_core.runtime.chat_agent._turn._action import _record_read
+    st = SimpleNamespace(read_sigs_ever=collections.OrderedDict(), reads_new=0,
+                         read_sigs_seen=set())
+    res = {"ok": True, "output": "def parse_x():\n    raise ValueError"}
+    _record_read(st, "run_script", "sig-1", res, True, {"code": "x"})
+    assert st.reads_new == 1 and "sig-1" in st.read_sigs_ever
+    _record_read(st, "run_script", "sig-1", res, True, {"code": "x"})
+    assert st.reads_new == 1
+    assert not st.read_sigs_seen      # never skipped later as a duplicate read

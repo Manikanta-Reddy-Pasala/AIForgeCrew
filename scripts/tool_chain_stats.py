@@ -35,6 +35,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import sys
 
 try:  # the loop's own lists, so the report matches what the loop batches
@@ -43,10 +44,7 @@ try:  # the loop's own lists, so the report matches what the loop batches
         ORDERED_FILE_CALLS,
         _readonly_command,
     )
-    from aiforge_core.runtime.chat_agent._readonly_shell import readonly_pipeline
 except Exception:  # noqa: BLE001 — still usable outside the repo
-    def readonly_pipeline(cmd) -> bool:
-        return False
 
     _BATCHABLE = frozenset({
         "file_read", "read_files", "read_lines", "list_dir", "find", "grep",
@@ -56,6 +54,91 @@ except Exception:  # noqa: BLE001 — still usable outside the repo
 
     def _readonly_command(cmd) -> bool:
         return False
+
+#: Programs that only read in every form a pipeline stage uses them in
+#: (``sed -i``, ``sort -o``, ``find -delete`` and the like are refused by flag).
+PIPE_READERS = frozenset({
+    "cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "wc", "sort", "uniq",
+    "cut", "tr", "nl", "ls", "find", "awk", "sed", "javap", "jar", "unzip",
+    "file", "stat", "du", "diff", "cmp", "echo", "pwd", "which", "tree", "xargs",
+    "basename", "dirname", "readlink", "realpath", "column", "jq", "git",
+    "true", "test", "printf", "strings", "od", "hexdump", "md5sum", "sha256sum",
+})
+_STAGE_SPLIT = re.compile(r"\s*(?:\|\||&&|\||;)\s*")
+_HARMLESS_REDIRECT = re.compile(r"\s*\d?>&\d(?=\s|$)|\s*\d?>\s*/dev/null(?=\s|$)")
+#: Flags that make a reading program write (or never end), per program.
+_WRITE_FLAGS = {
+    "tail": re.compile(r"^(-[a-zA-Z0-9]*[fF]|--follow|--retry)"),
+    "sed": re.compile(r"^(-i|--in-place|-[a-zA-Z]*i)"),
+    "sort": re.compile(r"^(-o|--output)"),
+    "tree": re.compile(r"^-o$"),
+    "find": re.compile(r"^-(exec|execdir|delete|ok|okdir|fprint|fprint0|fprintf|fls)$"),
+}
+_AWK_WRITES = re.compile(r"\bprintf?\b[^;}]*>|\bsystem\s*\(|\|\s*getline|\bclose\s*\(")
+#: sed commands that write a file (w, W) or run one (e).
+_SED_WRITES = re.compile(r"(?:^|[;{}/$\d])\s*[wWe](?:\s|$)")
+_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_TIMEOUT_ARG = re.compile(r"^-|^\d+(\.\d+)?[smhd]?$")
+
+
+def _git_reads(argv: list[str]) -> bool:
+    return _readonly_command(shlex.join(argv))
+
+
+def readonly_pipeline(cmd) -> bool:
+    """True for a shell line that looks like a read: ``cd DIR && grep -n x f |
+    head``, ``git diff --stat 2>&1``, ``jar tf a.jar | grep Foo``. A counting
+    heuristic for this report only: it is NOT a safety check (it accepts lines
+    such as ``xargs`` or ``VAR=`` forms that can write), so nothing may run a
+    command because this returned True."""
+    if not isinstance(cmd, str) or not cmd.strip():
+        return False
+    text = _HARMLESS_REDIRECT.sub(" ", cmd)
+    if any(ch in text for ch in "<>`") or "$(" in text or "\n" in text:
+        return False
+    for stage in _STAGE_SPLIT.split(text.strip()):
+        if not stage:
+            continue
+        try:
+            argv = shlex.split(stage)
+        except ValueError:
+            return False
+        while argv and _ASSIGN.match(argv[0]):
+            argv = argv[1:]                       # VAR=value prefix
+        if argv and argv[0] == "timeout":
+            argv = argv[1:]
+            while argv and _TIMEOUT_ARG.match(argv[0]):
+                argv = argv[1:]
+        if not argv:
+            continue
+        prog = argv[0].rsplit("/", 1)[-1]
+        if prog == "cd":
+            continue
+        if prog not in PIPE_READERS:
+            return False
+        flags = _WRITE_FLAGS.get(prog)
+        if flags and any(flags.match(a) for a in argv[1:]):
+            return False
+        if prog == "git" and not _git_reads(argv):
+            return False
+        if prog == "sed" and any(_SED_WRITES.search(a) for a in argv[1:]
+                                 if not a.startswith("-")):
+            return False
+        if prog == "awk" and _AWK_WRITES.search(stage):
+            return False
+        if prog == "jar" and not (len(argv) > 1 and argv[1].startswith("t")):
+            return False
+        if prog == "unzip" and "-l" not in argv and "-p" not in argv:
+            return False
+        if prog == "xargs":
+            rest = [a for a in argv[1:] if not a.startswith("-")]
+            if not rest or rest[0] not in PIPE_READERS or rest[0] in ("xargs", "find"):
+                return False
+            flags = _WRITE_FLAGS.get(rest[0])
+            if flags and any(flags.match(a) for a in rest[1:]):
+                return False
+    return True
+
 
 #: Calls that edit files (the batched ones plus the other editing tools).
 WRITE_CALLS = ORDERED_FILE_CALLS | {
@@ -85,7 +168,7 @@ def kind_of(name: str, args) -> str:
     if name in WRITE_CALLS:
         return "write"
     if name == "run_command":
-        cmd = args.get("cmd") if isinstance(args, dict) else None
+        cmd = (args.get("cmd") or args.get("command")) if isinstance(args, dict) else None
         if _readonly_command(cmd):
             return "read"
         return "shell_read" if readonly_pipeline(cmd) else "cmd"

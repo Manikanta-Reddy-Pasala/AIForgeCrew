@@ -163,6 +163,9 @@ def render_observation(name: str, result, cap: int) -> str:
     """
     if not isinstance(result, dict):
         return str(result)[:cap]
+    if name == "run_script":
+        from ._tools._script import render_script_result
+        return render_script_result(result, cap)
     guide = str(result.get("next_step") or "")
     if name in _READS:
         body = render_read(result, cap)

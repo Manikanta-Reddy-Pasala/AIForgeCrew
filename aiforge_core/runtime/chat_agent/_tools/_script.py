@@ -3,30 +3,38 @@
 The local model asks for one tool call per reply, so a turn that reads ten
 things costs ten model calls, each re-reading the whole prompt. With
 ``run_script`` the model writes a short Python script that calls the read
-tools as functions (``t.grep(...)``, ``t.read_lines(...)``, ``t.sh(...)``),
-loops and filters in code, and prints only what it needs. One model call;
-the tool results stay in the script, and only the printed text comes back.
+tools as functions (``t.grep(...)``, ``t.read_lines(...)``), loops and filters
+in code, and prints only what it needs: one model call, and only the printed
+text comes back.
 
-How it stays read-only:
+Two layers keep a script to reading:
 
-* The script runs in a child ``python -I`` with no ``open``, ``exec``,
-  ``eval``, no dunder or frame attributes and imports from a short list of
-  pure modules only (checked on the syntax tree, and again by the child's
-  builtins). This guards against a model's mistakes and a careless script,
-  not against hostile code: under ``AIFORGE_SANDBOX`` the whole box is the
-  boundary.
-  On Linux and macOS the child may not write a file (``RLIMIT_FSIZE`` 0).
-* Every ``t.<tool>`` call goes back to this process over the child's
-  stdin/stdout and runs through ``_invoke_tool``, the same path as a direct
-  call. Only the read tools in :data:`SCRIPT_TOOLS` are offered, and only
-  when the tool policy allows them outright and no PreToolUse hook watches
-  them; anything else is refused with "call it directly". ``t.sh`` runs a
-  shell line only when :func:`readonly_pipeline` accepts it.
-* Limits: :func:`max_calls` tool calls, :func:`wall_s` seconds in all,
-  :func:`out_chars` characters of printed output.
+1. **The operating system.** The child runs with no file writes, no program
+   execution and no TCP: Landlock on Linux (also inside Docker), a
+   ``sandbox-exec`` profile on macOS. Where neither is available the tool
+   refuses to run, unless the whole AIForge box is the sandbox
+   (``AIFORGE_SANDBOX=1``) or the operator turned the check off
+   (``AIFORGE_CHAT_SCRIPT_SANDBOX=off``).
+2. **The language.** No ``import``, no classes, no ``open``/``exec``/``eval``/
+   ``getattr``, no name or attribute starting with ``_``, no frame attributes,
+   no ``.format``. ``re``, ``json``, ``collections``, ``itertools`` and
+   ``math`` are given ready-made; the first three as namespaces holding only
+   functions and types, because a module leads to ``sys`` through its own
+   attributes.
 
-Off unless ``AIFORGE_CHAT_CODE_MODE`` is ``on`` or ``auto`` (``auto``: only
-when the model is driven through native tool calling).
+Every ``t.<tool>`` call goes back to this process over the child's
+stdin/stdout and runs through ``_invoke_tool``, as a direct call does. Only the
+read tools in :data:`SCRIPT_TOOLS` are offered, only when the tool policy allows
+them outright and no PreToolUse hook watches them; anything else is refused
+with "call it directly". There is no shell: the read tools cover grep, find,
+file and git reads.
+
+Limits: :func:`max_calls` tool calls (the script is stopped at the limit),
+:func:`wall_s` seconds (no call starts after that; one already running is not
+cut short), :func:`out_chars` printed characters.
+
+Off unless ``AIFORGE_CHAT_CODE_MODE`` is ``on`` or ``auto``; ``auto`` offers it
+only to a model driven through native tool calling.
 """
 from __future__ import annotations
 
@@ -35,6 +43,8 @@ import contextlib
 import json
 import os
 import queue
+import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -60,44 +70,53 @@ SCRIPT_TOOLS: dict[str, tuple[str, ...]] = {
     "codegraph_impact": ("symbol", "path"),
     "memory_lookup": ("query",),
     "skill_search": ("query",),
-    "sh": ("cmd",),
 }
 
-#: Modules a script may import: pure computation, no I/O.
-ALLOWED_IMPORTS = frozenset({
-    "re", "json", "collections", "itertools", "functools", "math", "textwrap",
-    "difflib", "fnmatch", "statistics", "bisect", "heapq",
-})
-# Not ``operator`` (attrgetter) or ``string`` (Formatter.get_field): both
-# reach any attribute by name, past the check below.
-
-#: Names a script may not use at all.
+#: Names a script may not use at all (most are not given to it anyway; naming
+#: them here turns a NameError into a clear message before anything runs).
 BANNED_NAMES = frozenset({
-    "open", "exec", "eval", "compile", "__import__", "globals", "locals",
-    "vars", "getattr", "setattr", "delattr", "input", "breakpoint", "help",
-    "memoryview", "exit", "quit", "dir",
+    "open", "exec", "eval", "compile", "globals", "locals", "vars", "getattr",
+    "setattr", "delattr", "hasattr", "input", "breakpoint", "help",
+    "memoryview", "exit", "quit", "dir", "type", "object", "super",
+    "classmethod", "staticmethod", "property",
 })
 
-#: Attributes that lead from a value to a frame, code or globals (and from
-#: there to the real builtins); none starts with "_", so they are named here.
+#: Attributes that lead from a value to a frame, code, globals or a module, or
+#: read an attribute by name (``"{0.x}".format``); none starts with "_".
 BANNED_ATTRS = frozenset({
     "gi_frame", "gi_code", "gi_yieldfrom", "cr_frame", "cr_code", "cr_await",
     "ag_frame", "ag_code", "ag_await", "f_back", "f_globals", "f_locals",
     "f_builtins", "f_code", "tb_frame", "tb_next", "func_globals", "func_code",
-    "mro", "format_map",
+    "mro", "format", "format_map",
 })
 
 #: Builtins the child hands the script.
 SAFE_BUILTINS = (
     "abs", "all", "any", "ascii", "bin", "bool", "bytes", "callable", "chr",
-    "dict", "divmod", "enumerate", "filter", "float", "format", "frozenset",
-    "hash", "hex", "int", "isinstance", "issubclass", "iter", "len", "list",
-    "map", "max", "min", "next", "oct", "ord", "pow", "print", "range", "repr",
-    "reversed", "round", "set", "slice", "sorted", "str", "sum", "tuple", "zip",
+    "dict", "divmod", "enumerate", "filter", "float", "frozenset", "hash", "hex",
+    "int", "isinstance", "iter", "len", "list", "map", "max", "min", "next",
+    "oct", "ord", "pow", "print", "range", "repr", "reversed", "round", "set",
+    "slice", "sorted", "str", "sum", "tuple", "zip",
     "Exception", "ValueError", "KeyError", "IndexError", "TypeError",
-    "StopIteration", "RuntimeError", "AttributeError", "ImportError",
-    "ZeroDivisionError", "LookupError", "NotImplementedError", "__build_class__",
+    "StopIteration", "RuntimeError", "LookupError", "ZeroDivisionError",
 )
+
+#: Seconds a stopped script gets to send what it printed.
+_GRACE_S = 3.0
+
+#: Folders a script may not read or search: the server's own state, devices,
+#: and the usual credential stores. Direct read tools are not limited this
+#: way; a script is, because the model sees only a summary of its calls.
+_PRIVATE_FIXED = ("/proc", "/sys", "/dev", "/run/secrets", "/var/run/secrets",
+                  "/etc/shadow", "/etc/sudoers")
+_PRIVATE_HOME = (".ssh", ".aws", ".gnupg", ".config/gcloud", ".kube", ".docker",
+                 ".azure", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
+                 ".aiforge")
+#: Working folders inside AIForge's own state that a chat reads and writes.
+_PUBLIC_IN_CONFIG = ("chat-workspaces", "chat-worktrees")
+#: Tools that walk a whole folder: refused when that folder holds a private one.
+_RECURSIVE = frozenset({"grep", "find", "code_search", "codegraph_query",
+                        "codegraph_explore"})
 
 
 def _env_int(name: str, default: int) -> int:
@@ -119,10 +138,19 @@ def out_chars() -> int:
     return _env_int("AIFORGE_CHAT_SCRIPT_OUT_CHARS", 8000)
 
 
+def _max_line() -> int:
+    """Longest protocol line the parent reads; a longer one stops the script."""
+    return max(4 * 1024 * 1024, out_chars() * 8)
+
+
+def _mode() -> str:
+    return os.environ.get("AIFORGE_CHAT_CODE_MODE", "off").strip().lower()
+
+
 def code_mode_on(native: bool = True) -> bool:
     """``AIFORGE_CHAT_CODE_MODE``: ``off`` (default), ``on``, or ``auto``
-    (only when the model is driven through native tool calling)."""
-    mode = os.environ.get("AIFORGE_CHAT_CODE_MODE", "off").strip().lower()
+    (offered only when the model is driven through native tool calling)."""
+    mode = _mode()
     if mode in ("1", "true", "yes", "on"):
         return True
     return mode == "auto" and bool(native)
@@ -137,161 +165,416 @@ def check_script(code: str) -> str | None:
     except SyntaxError as exc:
         return f"syntax error line {exc.lineno}: {exc.msg}"
     for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name.split(".")[0] not in ALLOWED_IMPORTS:
-                    return (f"line {node.lineno}: import {alias.name} is not allowed "
-                            f"(allowed: {', '.join(sorted(ALLOWED_IMPORTS))})")
-        elif isinstance(node, ast.ImportFrom):
-            if node.level or (node.module or "").split(".")[0] not in ALLOWED_IMPORTS:
-                return (f"line {node.lineno}: import from {node.module} is not allowed "
-                        f"(allowed: {', '.join(sorted(ALLOWED_IMPORTS))})")
-        elif isinstance(node, ast.Name):
-            if node.id in BANNED_NAMES or node.id.startswith("__"):
-                return (f"line {node.lineno}: `{node.id}` is not available in a "
-                        "script; read files with t.read_lines / t.file_read")
-        elif isinstance(node, ast.Attribute):
-            if node.attr.startswith("_") or node.attr in BANNED_ATTRS:
-                return f"line {node.lineno}: `.{node.attr}` is not available in a script"
-        elif isinstance(node, (ast.Global, ast.Nonlocal)):
-            return f"line {node.lineno}: global/nonlocal are not available in a script"
+        line = getattr(node, "lineno", "?")
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            return (f"line {line}: no imports in a script; re, json, collections, "
+                    "itertools and math are already there")
+        if isinstance(node, ast.ClassDef):
+            return f"line {line}: no classes in a script; use dicts and functions"
+        if isinstance(node, getattr(ast, "Match", ())):
+            return f"line {line}: no match statements in a script; use if/elif"
+        if isinstance(node, ast.ExceptHandler) and node.name \
+                and node.name != "_" and node.name.startswith("_"):
+            return f"line {line}: a name may not start with '_'"
+        if isinstance(node, (ast.AsyncFunctionDef, ast.Await, ast.AsyncFor,
+                             ast.AsyncWith)):
+            return f"line {line}: no async code in a script"
+        if isinstance(node, ast.FunctionDef) and node.name.startswith("_"):
+            return f"line {line}: a function name may not start with '_'"
+        if isinstance(node, (ast.Global, ast.Nonlocal)):
+            return f"line {line}: global/nonlocal are not available in a script"
+        if isinstance(node, ast.Name) and (node.id in BANNED_NAMES or (
+                node.id != "_" and node.id.startswith("_"))):
+            return (f"line {line}: `{node.id}` is not available in a script; "
+                    "read files with t.read_lines / t.file_read")
+        if isinstance(node, ast.Attribute) and (node.attr.startswith("_")
+                                                or node.attr in BANNED_ATTRS):
+            return f"line {line}: `.{node.attr}` is not available in a script"
+        if isinstance(node, ast.arg) and node.arg != "_" and node.arg.startswith("_"):
+            return f"line {line}: a parameter name may not start with '_'"
+        if isinstance(node, ast.keyword) and (node.arg or "").startswith("_"):
+            return f"line {line}: a keyword may not start with '_'"
     return None
 
 
-#: The child: runs the script with ``t`` and ``text`` and nothing else; tool
-#: calls go to the parent as JSON lines; print() is captured. The last line
-#: it writes is ``{"done": ...}``.
+#: The child. Reads one request line, locks itself down, runs the script with
+#: only ``t``, ``text`` and the provided names, and talks to the parent in JSON
+#: lines: ``{"call": ...}`` out, ``{"result"|"refused": ...}`` in, and a last
+#: ``{"done": ...}``. print() goes to a capped buffer, never to the pipe.
 _RUNNER = r'''
-import builtins, io, json, sys, traceback
-_out, _in = sys.stdout, sys.stdin
-_req = json.loads(_in.readline())
-_TOOLS = _req["tools"]
-_ALLOWED = set(_req["imports"])
-_real_import = builtins.__import__
+import builtins, collections, itertools, json, math, os, re, sys, traceback, types
 
-def _imp(name, globals=None, locals=None, fromlist=(), level=0):
-    if level or name.split(".")[0] not in _ALLOWED:
-        raise ImportError("import %s is not allowed in a script" % name)
-    return _real_import(name, globals, locals, fromlist, level)
+def _main():
+    out, inp = sys.stdout, sys.stdin
+    req = json.loads(inp.readline())
+    cap = int(req["cap"])
 
-class ToolRefused(Exception):
-    pass
+    def send(obj):
+        out.write(json.dumps(obj, default=str) + "\n")
+        out.flush()
 
-def _call(tool, args):
-    _out.write(json.dumps({"call": tool, "args": args}, default=str) + "\n")
-    _out.flush()
-    line = _in.readline()
-    if not line:
-        raise SystemExit(3)
-    rep = json.loads(line)
-    if "refused" in rep:
-        raise ToolRefused(rep["refused"])
-    return rep["result"]
+    def landlock():
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.syscall.restype = ctypes.c_long
+        abi = libc.syscall(444, None, ctypes.c_size_t(0), ctypes.c_uint32(1))
+        if abi < 1:
+            raise OSError(ctypes.get_errno(), "Landlock is not available")
+        fs = 0
+        for bit in (0, 1, 4, 5, 6, 7, 8, 9, 10, 11, 12):  # execute + every write
+            fs |= 1 << bit
+        if abi >= 2:
+            fs |= 1 << 13          # refer (link or rename across directories)
+        if abi >= 3:
+            fs |= 1 << 14          # truncate
+        if abi >= 5:
+            fs |= 1 << 15          # ioctl on devices (a terminal, say)
+        net = 3 if abi >= 4 else 0                 # TCP bind + connect
+        scoped = 3 if abi >= 6 else 0              # abstract unix sockets, signals
 
-class _T:
-    def __getattr__(self, name):
-        if name not in _TOOLS:
-            raise AttributeError("no tool t.%s; tools: %s" % (name, ", ".join(sorted(_TOOLS))))
-        params = _TOOLS[name]
+        class Attr(ctypes.Structure):
+            _fields_ = [("fs", ctypes.c_uint64), ("net", ctypes.c_uint64),
+                        ("scoped", ctypes.c_uint64)]
+        size = 24 if abi >= 6 else 16 if abi >= 4 else 8
+        attr = Attr(fs, net, scoped)
+        fd = libc.syscall(444, ctypes.byref(attr), ctypes.c_size_t(size), ctypes.c_uint32(0))
+        if fd < 0:
+            raise OSError(ctypes.get_errno(), "landlock_create_ruleset failed")
+        if libc.prctl(38, 1, 0, 0, 0) != 0:        # PR_SET_NO_NEW_PRIVS
+            raise OSError(ctypes.get_errno(), "no_new_privs failed")
+        if libc.syscall(446, ctypes.c_int(fd), ctypes.c_uint32(0)) != 0:
+            raise OSError(ctypes.get_errno(), "landlock_restrict_self failed")
+        os.close(fd)
+
+    def no_sockets():
+        """seccomp: socket() fails with EACCES. Landlock does not cover UDP
+        or connecting to a unix socket file (a docker.sock, an ssh agent)."""
+        import ctypes, platform
+        arch = {"x86_64": (0xC000003E, 41), "aarch64": (0xC00000B7, 198),
+                "arm64": (0xC00000B7, 198)}.get(platform.machine())
+        if arch is None:
+            raise OSError("seccomp filter: unknown architecture")
+        audit, nr_socket = arch
+
+        class Filter(ctypes.Structure):
+            _fields_ = [("code", ctypes.c_uint16), ("jt", ctypes.c_uint8),
+                        ("jf", ctypes.c_uint8), ("k", ctypes.c_uint32)]
+
+        class Prog(ctypes.Structure):
+            _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.POINTER(Filter))]
+        ld, jeq, ret = 0x20, 0x15, 0x06
+        allow, eacces = 0x7FFF0000, 0x00050000 | 13
+        code = (Filter * 6)(
+            Filter(ld, 0, 0, 4),              # arch
+            Filter(jeq, 0, 3, audit),         # another arch: allow
+            Filter(ld, 0, 0, 0),              # syscall number
+            Filter(jeq, 0, 1, nr_socket),
+            Filter(ret, 0, 0, eacces),
+            Filter(ret, 0, 0, allow))
+        prog = Prog(6, code)
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(38, 1, 0, 0, 0) != 0:        # PR_SET_NO_NEW_PRIVS
+            raise OSError(ctypes.get_errno(), "no_new_privs failed")
+        if libc.prctl(22, 2, ctypes.byref(prog), 0, 0) != 0:   # SECCOMP_MODE_FILTER
+            raise OSError(ctypes.get_errno(), "seccomp filter failed")
+
+    try:
+        import resource, signal
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+        resource.setrlimit(resource.RLIMIT_CPU, (req["cpu_s"], req["cpu_s"]))
+    except Exception:
+        pass
+    for limit in ("RLIMIT_AS", "RLIMIT_DATA"):
+        try:
+            import resource
+            resource.setrlimit(getattr(resource, limit), (1 << 30, 1 << 30))
+        except Exception:
+            pass
+    if req["sandbox"] == "landlock":
+        try:
+            landlock()
+            no_sockets()
+        except Exception as exc:
+            if not req["sandbox_optional"]:
+                send({"done": {"ok": False, "sandbox_failed": True,
+                               "error": "no OS sandbox for the script (%s)" % exc}})
+                return
+
+    class Refused(Exception):
+        pass
+
+    class Stopped(BaseException):
+        """A limit was reached: not caught by `except Exception`."""
+
+    stopped = []
+
+    def make(name, params):
         def call(*a, **kw):
             if len(a) > len(params):
                 raise TypeError("t.%s takes at most %d positional args (%s)"
                                 % (name, len(params), ", ".join(params)))
             for p, v in zip(params, a):
                 kw.setdefault(p, v)
-            return _call(name, kw)
+            if stopped:
+                raise Stopped(stopped[0])
+            send({"call": name, "args": kw})
+            line = inp.readline()
+            if not line:
+                raise SystemExit(3)
+            rep = json.loads(line)
+            if "stop" in rep:
+                stopped.append(rep["stop"])
+                raise Stopped(rep["stop"])
+            if "refused" in rep:
+                raise Refused(rep["refused"])
+            return rep["result"]
         return call
 
-def text(result):
-    """The text of a tool result (content, output, matches, ...)."""
-    if isinstance(result, dict):
-        for key in ("content", "output", "stdout", "matches", "text", "results", "error"):
-            val = result.get(key)
-            if val:
-                if isinstance(val, str):
-                    return val
-                if isinstance(val, list):
-                    return "\n".join(v if isinstance(v, str) else json.dumps(v, default=str)
-                                     for v in val)
-                return json.dumps(val, default=str)
-        return json.dumps(result, default=str)
-    return "" if result is None else str(result)
+    t = types.SimpleNamespace(**{n: make(n, p) for n, p in req["tools"].items()})
 
-_buf = io.StringIO()
-_safe = {k: getattr(builtins, k) for k in _req["builtins"] if hasattr(builtins, k)}
-_safe["__import__"] = _imp
-_g = {"__builtins__": _safe, "__name__": "__script__", "t": _T(), "text": text}
-sys.stdout = sys.stderr = _buf
-_status = {"ok": True}
-try:
-    exec(compile(_req["code"], "<script>", "exec"), _g)
-except SystemExit:
-    raise
-except BaseException as exc:
-    tb = [f for f in traceback.extract_tb(exc.__traceback__) if f.filename == "<script>"]
-    where = (" (line %d)" % tb[-1].lineno) if tb else ""
-    _status = {"ok": False, "error": "%s: %s%s" % (type(exc).__name__, exc, where)}
-_status["output"] = _buf.getvalue()
-_out.write(json.dumps({"done": _status}, default=str) + "\n")
-_out.flush()
+    def text(result):
+        """The text of a tool result (content, output, matches, ...)."""
+        if isinstance(result, dict):
+            for key in ("content", "output", "stdout", "matches", "text", "results", "error"):
+                val = result.get(key)
+                if val:
+                    if isinstance(val, str):
+                        return val
+                    if isinstance(val, list):
+                        return "\n".join(v if isinstance(v, str) else json.dumps(v, default=str)
+                                         for v in val)
+                    return json.dumps(val, default=str)
+            return json.dumps(result, default=str)
+        return "" if result is None else str(result)
+
+    class Capped:
+        def __init__(self):
+            self.parts, self.size, self.dropped = [], 0, 0
+
+        def write(self, s):
+            s = str(s)
+            room = max(0, cap - self.size)
+            if room:
+                self.parts.append(s[:room])
+                self.size += min(len(s), room)
+            self.dropped += max(0, len(s) - room)
+            return len(s)
+
+        def flush(self):
+            pass
+
+        def value(self):
+            return "".join(self.parts)
+
+    buf = Capped()
+    ns = types.SimpleNamespace
+    names = {
+        "t": t, "text": text, "math": math, "itertools": itertools,
+        "re": ns(search=re.search, match=re.match, fullmatch=re.fullmatch,
+                 findall=re.findall, finditer=re.finditer, sub=re.sub,
+                 subn=re.subn, split=re.split, compile=re.compile, escape=re.escape,
+                 I=int(re.I), IGNORECASE=int(re.I), M=int(re.M),
+                 MULTILINE=int(re.M), S=int(re.S), DOTALL=int(re.S)),
+        "json": ns(loads=json.loads, dumps=json.dumps),
+        "collections": ns(Counter=collections.Counter,
+                          defaultdict=collections.defaultdict,
+                          deque=collections.deque,
+                          OrderedDict=collections.OrderedDict),
+    }
+    safe = {k: getattr(builtins, k) for k in req["builtins"]}
+    g = dict(names, __builtins__=safe, __name__="__script__")
+    code = compile(req["code"], "<script>", "exec")
+    sys.stdout = sys.stderr = buf
+    status = {"ok": True}
+    try:
+        exec(code, g)
+    except SystemExit:
+        raise
+    except BaseException as exc:
+        tb = [f for f in traceback.extract_tb(exc.__traceback__) if f.filename == "<script>"]
+        where = (" (line %d)" % tb[-1].lineno) if tb else ""
+        if isinstance(exc, Stopped):
+            status = {"ok": False, "error": str(exc)[:2000]}
+        else:
+            status = {"ok": False,
+                      "error": ("%s: %s" % (type(exc).__name__, exc))[:2000] + where}
+    status["output"] = buf.value()
+    status["dropped"] = buf.dropped
+    send({"done": status})
+
+_main()
 '''
 
 
-def _limits() -> None:  # runs in the child before exec
-    try:
-        import resource
-        import signal
-        # A write then fails with EFBIG instead of the signal killing the child.
-        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-        resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
-        cpu = wall_s() + 5
-        resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
-        if sys.platform.startswith("linux"):
-            mem = 1 << 30
-            resource.setrlimit(resource.RLIMIT_AS, (mem, mem))
-    except Exception:  # noqa: BLE001 — limits are a second layer
-        pass
+def _sandbox() -> tuple[list[str], str, bool] | str:
+    """``(command prefix, sandbox the child sets up, may run without it)``, or
+    why a script cannot run on this machine."""
+    setting = os.environ.get("AIFORGE_CHAT_SCRIPT_SANDBOX", "auto").strip().lower()
+    boxed = os.environ.get("AIFORGE_SANDBOX", "").strip() == "1"
+    if setting in ("off", "0", "false", "no", "none"):
+        return [], "none", True
+    if sys.platform.startswith("linux"):
+        return [], "landlock", boxed
+    if sys.platform == "darwin":
+        exe = shutil.which("sandbox-exec")
+        if exe:
+            return [exe, "-p", _macos_profile()], "none", True
+    if boxed:
+        return [], "none", True
+    return ("run_script needs an OS sandbox (Landlock on Linux, sandbox-exec on "
+            "macOS) or AIFORGE_SANDBOX=1; read with the read tools instead")
+
+
+def _macos_profile() -> str:
+    """Deny by default: read files, run this one interpreter, nothing else
+    (no writes but /dev/null, no network, no other process, no Apple events
+    or Launch Services, no look at other processes)."""
+    def quoted(path: str) -> str:
+        return os.path.realpath(path).replace("\\", "\\\\").replace('"', '\\"')
+    exes = {quoted(sys.executable)}
+    base_exe = getattr(sys, "_base_executable", None)
+    if base_exe:
+        exes.add(quoted(base_exe))
+    allow_exec = "".join(f'(allow process-exec (literal "{e}"))' for e in sorted(exes))
+    # A framework build (Homebrew, python.org) re-executes its Python.app.
+    app = os.path.join(sys.base_prefix, "Resources", "Python.app")
+    if os.path.isdir(app):
+        allow_exec += f'(allow process-exec (subpath "{quoted(app)}"))'
+    return ("(version 1)(deny default)"
+            "(allow file-read*)"
+            "(allow file-write* (literal \"/dev/null\"))"
+            "(allow file-ioctl (literal \"/dev/null\"))"
+            f"{allow_exec}"
+            "(allow process-info* (target self))"
+            "(allow signal (target self))"
+            "(allow sysctl-read)"
+            "(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\"))")
 
 
 def _child_env() -> dict:
     """No secrets in the child: only what Python needs to start."""
-    env = {"PATH": os.environ.get("PATH", ""), "PYTHONIOENCODING": "utf-8",
-           "LANG": os.environ.get("LANG", "C.UTF-8")}
+    env = {"PATH": os.environ.get("PATH", ""), "LANG": os.environ.get("LANG", "C.UTF-8")}
     if os.name == "nt":
         env["SYSTEMROOT"] = os.environ.get("SYSTEMROOT", "")
     return env
 
 
-def _readonly_shell(cmd) -> bool:
-    from .._native import _readonly_command
-    from .._readonly_shell import readonly_pipeline
-    return _readonly_command(cmd) or readonly_pipeline(cmd)
+def _norm(path: str) -> str:
+    p = os.path.realpath(path)
+    return p.casefold() if sys.platform == "darwin" else p
 
 
-def _refusal(name: str, args: dict, cwd: str) -> tuple[str, dict, str | None]:
-    """``(tool, args, why_not)`` for one call from a script."""
+def _private_roots() -> list[str]:
+    roots = list(_PRIVATE_FIXED)
+    home = os.path.expanduser("~")
+    roots += [os.path.join(home, h) for h in _PRIVATE_HOME]
+    try:
+        from aiforge_core.config.paths import config_dir
+        from aiforge_core.config.secure_store import security_dir
+        roots += [str(config_dir()), str(security_dir())]
+    except Exception:  # noqa: BLE001 — the fixed list still applies
+        pass
+    return sorted({_norm(r) for r in roots})
+
+
+def _strings(value, out: list) -> bool:
+    """Every string in an argument value (list items, dict keys and values);
+    False when the value holds something a script tool never takes."""
+    if isinstance(value, str):
+        out.append(value)
+    elif isinstance(value, (list, tuple)):
+        return all(_strings(v, out) for v in value)
+    elif isinstance(value, dict):
+        return all(_strings(k, out) and _strings(v, out) for k, v in value.items())
+    elif not (value is None or isinstance(value, (bool, int, float))):
+        return False
+    return True
+
+
+def _public_roots() -> list[str]:
+    try:
+        from aiforge_core.config.paths import config_dir
+        return [_norm(os.path.join(str(config_dir()), d)) for d in _PUBLIC_IN_CONFIG]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _bases(cwd: str) -> list[str]:
+    bases = [cwd or "."]
+    try:
+        from .._shell import _workspace_root
+        root = _workspace_root()
+        if root is not None:
+            bases.append(str(root))
+    except Exception:  # noqa: BLE001
+        pass
+    return bases
+
+
+def _inside(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def _path_refusal(name: str, args: dict, cwd: str) -> str | None:
+    """Why the paths in one call may not be read from a script, or None.
+
+    Every string in the arguments that could be a path is checked, split the
+    way read_files splits a ``paths`` string, resolved against the session
+    folder and the workspace root (grep and find search from the root),
+    with ``~`` expanded or not."""
+    found: list[str] = []
+    if not _strings(args, found):
+        return "script tool arguments must be text, numbers or lists of them"
+    roots = _private_roots()
+    public = _public_roots()
+    bases = _bases(cwd)
+    pieces: set[str] = set()
+    for text in found:
+        for piece in [text, *re.split(r"[,\n]+", text)]:
+            piece = piece.strip()
+            if piece:
+                pieces.add(piece)
+    resolved: set[str] = set()
+    for piece in pieces:
+        for cand in {piece, os.path.expanduser(piece)}:
+            for base in bases:
+                resolved.add(_norm(os.path.join(base, cand)))
+    if name in _RECURSIVE:
+        resolved |= {_norm(b) for b in bases}      # a search with no path
+    for path in resolved:
+        if any(_inside(path, ok) for ok in public):
+            continue
+        for root in roots:
+            if _inside(path, root):
+                return ("a script may not read the server's private folders "
+                        "(/proc, /sys, /dev, credentials, AIForge's own state)")
+            if name in _RECURSIVE and _inside(root, path):
+                return (f"{name} from a script may not search a folder that holds "
+                        "credentials or system folders: give a narrower path")
+    return None
+
+
+def _refusal(name: str, args: dict, cwd: str) -> str | None:
+    """Why one call from a script may not run here, or None."""
     from aiforge_core.runtime import hooks
     from aiforge_core.runtime.tools import tool_policy
 
     from .._registry import TOOLS
-    if name == "sh":
-        cmd = args.get("cmd")
-        if not _readonly_shell(cmd):
-            return name, args, ("t.sh runs read-only lines only (grep, cat, sed -n, "
-                                "git log/diff/show, ls, find, ...); call run_command "
-                                "directly for anything else")
-        name, args = "run_command", {"cmd": cmd}
-    elif name not in SCRIPT_TOOLS or name not in TOOLS:
-        return name, args, f"t.{name} is not a script tool"
+    if name not in SCRIPT_TOOLS or name not in TOOLS:
+        return f"t.{name} is not a script tool"
+    why = _path_refusal(name, args, cwd)
+    if why:
+        return why
     try:
         if tool_policy.decide(name, args)["policy"] != tool_policy.ALLOW:
-            return name, args, (f"{name} with these arguments needs approval: "
-                                "call it directly, not from a script")
+            return (f"{name} with these arguments needs approval: "
+                    "call it directly, not from a script")
     except Exception:  # noqa: BLE001 — unsure: do not run it here
-        return name, args, f"{name} could not be checked: call it directly"
+        return f"{name} could not be checked: call it directly"
     if hooks.has_matching("PreToolUse", name, cwd):
-        return name, args, f"a hook watches {name}: call it directly"
-    return name, args, None
+        return f"a hook watches {name}: call it directly"
+    return None
 
 
 def _run_inner(name: str, args, cwd: str) -> tuple[dict, dict]:
@@ -300,107 +583,181 @@ def _run_inner(name: str, args, cwd: str) -> tuple[dict, dict]:
     from .._turn._tool_dispatch import _invoke_tool
     if not isinstance(args, dict):
         args = {}
-    tool, real_args, why = _refusal(name, args, cwd)
-    record = {"tool": tool, "args": real_args}
+    record = {"tool": name, "args": args}
+    why = _refusal(name, args, cwd)
     if why:
-        record["ok"] = False
-        record["refused"] = why
+        record.update(ok=False, refused=why)
         return {"refused": why}, record
-    result = _invoke_tool(TOOLS[tool], tool, json.loads(json.dumps(real_args, default=str)), cwd)
+    result = _invoke_tool(TOOLS[name], name, json.loads(json.dumps(args, default=str)), cwd)
     record["ok"] = bool(result.get("ok", True)) if isinstance(result, dict) else True
     return {"result": result}, record
 
 
 def _reader(stream, q: queue.Queue) -> None:
-    for line in iter(stream.readline, ""):
+    limit = _max_line()
+    while True:
+        line = stream.readline(limit)
+        if not line:
+            break
+        if not line.endswith("\n"):
+            if len(line) >= limit:
+                q.put(OverflowError("a line from the script was too long"))
+            break
         q.put(line)
     q.put(None)
 
 
-def _cut(text: str) -> str:
-    cap = out_chars()
-    if len(text) <= cap:
-        return text
-    return text[:cap] + (f"\n…[{len(text) - cap} more chars cut: print less, "
-                         "or filter in the script]")
+def _send(proc, obj, timeout: float) -> bool:
+    """Write one line to the child; False when it did not take it in time."""
+    data = json.dumps(obj, default=str) + "\n"
+    done = threading.Event()
+    failed: list = []
+
+    def write():
+        try:
+            proc.stdin.write(data)
+            proc.stdin.flush()
+        except (OSError, ValueError) as exc:
+            failed.append(exc)
+        done.set()
+
+    threading.Thread(target=write, daemon=True).start()
+    return done.wait(max(1.0, timeout)) and not failed
 
 
-def _t_run_script(args: dict, cwd: str) -> dict:
-    if os.environ.get("AIFORGE_CHAT_CODE_MODE", "off").strip().lower() in (
-            "", "0", "false", "no", "off"):
-        return {"ok": False, "error": "run_script is turned off "
-                "(AIFORGE_CHAT_CODE_MODE=off): use the read tools directly",
-                "calls": [], "n_calls": 0}
-    code = str((args or {}).get("code") or "")
-    why = check_script(code)
-    if why:
-        return {"ok": False, "error": why, "calls": [], "n_calls": 0}
-    kw = {"preexec_fn": _limits} if os.name == "posix" else {}
-    try:
-        proc = subprocess.Popen(
-            [sys.executable, "-I", "-B", "-c", _RUNNER], stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-            encoding="utf-8", cwd=cwd or None, env=_child_env(), **kw)
-    except OSError as exc:
-        return {"ok": False, "error": f"could not start the script: {exc}",
-                "calls": [], "n_calls": 0}
+def _summary(calls: list[dict]) -> str:
+    ran = [c for c in calls if not c.get("refused")]
+    counts: dict = {}
+    for c in ran:
+        counts[c["tool"]] = counts.get(c["tool"], 0) + 1
+    parts = [f"{n}×{k}" for k, n in sorted(counts.items(), key=lambda kv: -kv[1])]
+    refused = len(calls) - len(ran)
+    failed = sum(1 for c in ran if not c.get("ok"))
+    tail = (f", {failed} failed" if failed else "") + (f", {refused} refused" if refused else "")
+    return f"{len(ran)} tool calls ({', '.join(parts) or 'none'}){tail}"
+
+
+def _fail(msg: str) -> dict:
+    return {"ok": False, "error": msg, "calls": [], "n_calls": 0, "n_reads": 0}
+
+
+def _talk(proc, cwd: str) -> tuple[dict | None, str | None, list[dict]]:
+    """Serve the child's tool calls until it is done or a limit is hit. At the
+    call limit, or a call asked for after the deadline, the child is told to
+    stop and gets a moment to send what it printed; a script that computes
+    past the deadline without calling a tool is killed."""
     lines: queue.Queue = queue.Queue()
     threading.Thread(target=_reader, args=(proc.stdout, lines), daemon=True).start()
     calls: list[dict] = []
     deadline = time.monotonic() + wall_s()
-    done = None
-    error = None
+    stop: str | None = None
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None, stop or f"time limit: the script ran over {wall_s()}s", calls
+        try:
+            line = lines.get(timeout=left)
+        except queue.Empty:
+            continue
+        if line is None:
+            return None, stop or "the script ended without a result", calls
+        if isinstance(line, Exception):
+            return None, str(line), calls
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(msg, dict):
+            continue
+        if isinstance(msg.get("done"), dict):
+            return msg["done"], None, calls
+        if "call" not in msg:
+            continue
+        if stop is None and len(calls) >= max_calls():
+            stop = f"call limit: at most {max_calls()} tool calls per script"
+        elif stop is None and time.monotonic() >= deadline - _GRACE_S:
+            stop = f"time limit: the script ran over {wall_s()}s"
+        if stop is not None:
+            deadline = min(deadline, time.monotonic() + _GRACE_S)
+            if not _send(proc, {"stop": stop}, _GRACE_S):
+                return None, stop, calls
+            continue
+        reply, record = _run_inner(str(msg.get("call")), msg.get("args"), cwd)
+        calls.append(record)
+        if not _send(proc, reply, deadline - time.monotonic()):
+            return None, "the script stopped reading its results", calls
+
+
+def _t_run_script(args: dict, cwd: str) -> dict:
+    if _mode() in ("", "0", "false", "no", "off"):
+        return _fail("run_script is turned off (AIFORGE_CHAT_CODE_MODE=off): "
+                     "use the read tools directly")
+    code = str((args or {}).get("code") or "")
+    why = check_script(code)
+    if why:
+        return _fail(why)
+    box = _sandbox()
+    if isinstance(box, str):
+        return _fail(box)
+    prefix, kind, optional = box
     try:
-        proc.stdin.write(json.dumps({
+        proc = subprocess.Popen(
+            [*prefix, sys.executable, "-I", "-B", "-c", _RUNNER],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding="utf-8", cwd=cwd or None, env=_child_env(),
+            start_new_session=(os.name == "posix"))
+    except OSError as exc:
+        return _fail(f"could not start the script: {exc}")
+    done, error, calls = None, None, []
+    try:
+        if _send(proc, {
             "code": code, "tools": {k: list(v) for k, v in SCRIPT_TOOLS.items()},
-            "imports": sorted(ALLOWED_IMPORTS), "builtins": list(SAFE_BUILTINS),
-        }) + "\n")
-        proc.stdin.flush()
-        while True:
-            left = deadline - time.monotonic()
-            if left <= 0:
-                error = f"time limit: the script ran over {wall_s()}s"
-                break
-            try:
-                line = lines.get(timeout=left)
-            except queue.Empty:
-                continue
-            if line is None:
-                error = error or "the script ended without a result"
-                break
-            try:
-                msg = json.loads(line)
-            except ValueError:
-                continue
-            if "done" in msg:
-                done = msg["done"]
-                break
-            if "call" in msg:
-                if len(calls) >= max_calls():
-                    reply = {"refused": f"call limit: at most {max_calls()} tool calls per script"}
-                    calls.append({"tool": msg.get("call"), "ok": False,
-                                  "refused": reply["refused"]})
-                else:
-                    reply, record = _run_inner(str(msg.get("call")), msg.get("args"), cwd)
-                    calls.append(record)
-                proc.stdin.write(json.dumps(reply, default=str) + "\n")
-                proc.stdin.flush()
-    except (BrokenPipeError, OSError) as exc:
-        error = error or f"the script stopped: {exc}"
+            "builtins": list(SAFE_BUILTINS), "cap": out_chars() + 1,
+            "sandbox": kind, "sandbox_optional": optional, "cpu_s": wall_s() + 5,
+        }, 10):
+            done, error, calls = _talk(proc, cwd)
+        else:
+            error = "the script did not start"
     finally:
         if proc.poll() is None:
             proc.kill()
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=5)
-    out = {"calls": calls, "n_calls": len(calls)}
-    if done is not None:
-        out["ok"] = bool(done.get("ok"))
-        out["output"] = _cut(str(done.get("output") or ""))
-        if done.get("error"):
-            out["error"] = done["error"]
+    out: dict = {"n_calls": len(calls),
+                 "n_reads": sum(1 for c in calls if not c.get("refused")),
+                 "summary": _summary(calls)}
+    if done is None:
+        if prefix and proc.returncode not in (None, 0, -9) and not calls:
+            error = f"sandbox-exec failed (exit {proc.returncode}): {error}"
+        out.update(ok=False, error=error or "the script did not finish")
     else:
-        out["ok"] = False
-        out["error"] = error or "the script did not finish"
-    if not out.get("output") and out["ok"]:
-        out["output"] = "(the script printed nothing: print what you need)"
+        out["ok"] = bool(done.get("ok"))
+        printed = str(done.get("output") or "")
+        cap = out_chars()
+        dropped = int(done.get("dropped") or 0) + max(0, len(printed) - cap)
+        printed = printed[:cap]
+        if dropped:
+            printed += f"\n…[{dropped} more chars cut: print less, or filter in the script]"
+        if not printed and out["ok"]:
+            printed = "(the script printed nothing: print what you need)"
+        out["output"] = printed
+        if done.get("error"):
+            out["error"] = str(done["error"])[:2000]
+    out["calls"] = calls
     return out
+
+
+def render_script_result(result: dict, cap: int) -> str:
+    """What the model reads after run_script: the error, the printed output,
+    then one line naming the calls made (their arguments stay in the trace)."""
+    parts = []
+    if result.get("next_step"):
+        parts.append(str(result["next_step"]))
+    if result.get("error"):
+        parts.append("error: " + str(result["error"]))
+    if result.get("output"):
+        parts.append(str(result["output"]))
+    if result.get("summary"):
+        parts.append("[" + str(result["summary"]) + "]")
+    body = "\n".join(parts) or json.dumps(result, ensure_ascii=False, default=str)
+    return body if len(body) <= cap else body[:cap] + "\n…[cut]"
