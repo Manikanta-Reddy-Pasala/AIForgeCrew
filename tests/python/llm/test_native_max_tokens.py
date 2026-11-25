@@ -60,9 +60,18 @@ def test_an_explicit_max_tokens_is_kept(sent):
 
 def test_the_cap_leaves_room_for_the_prompt(sent, monkeypatch):
     bodies, _ = sent
-    monkeypatch.setenv("AIFORGE_LOCAL_CTX_WINDOW", "6000")
-    c._complete_raw_once("chat", [{"role": "user", "content": "x" * 9000}])
-    assert 1024 <= bodies[-1]["max_tokens"] < 3000
+    monkeypatch.setenv("AIFORGE_LOCAL_CTX_WINDOW", "20000")
+    c._complete_raw_once("chat", [{"role": "user", "content": "x" * 48000}])
+    assert 4096 <= bodies[-1]["max_tokens"] < 8192
+
+
+def test_a_long_chat_still_gets_room_for_an_edit(sent, monkeypatch):
+    """A 430K-char request (about 107K tokens) in a 125K window: ~17K left,
+    not the 1024 floor the old chars/3 estimate fell to."""
+    bodies, _ = sent
+    monkeypatch.setenv("AIFORGE_LOCAL_CTX_WINDOW", "125000")
+    c._complete_raw_once("chat", [{"role": "user", "content": "x" * 430000}])
+    assert bodies[-1]["max_tokens"] == 8192
 
 
 def test_it_can_be_turned_off(sent, monkeypatch):

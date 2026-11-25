@@ -258,10 +258,11 @@ def _output_cap(payload: bytes) -> int | None:
         window = int(_rs.get("context_window"))
     except Exception:  # noqa: BLE001 — no settings: leave it to the server
         return None
-    # chars/3 over-counts tokens on purpose: a reply cut a little short beats
-    # a request the server refuses outright.
-    room = window - len(payload) // 3 - 256
-    return max(1024, min(cap, room))
+    # chars/4 is close for code and JSON (a 430K-char request was 107K tokens);
+    # chars/3 counted that one as 143K, past a 125K window, and every reply of a
+    # long chat was held to the 1024 floor. The floor is 4096: room for an edit.
+    room = window - len(payload) // 4 - 512
+    return max(4096, min(cap, room))
 
 
 def _rejects_max_tokens(exc: Exception) -> bool:
