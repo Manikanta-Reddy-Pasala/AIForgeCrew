@@ -81,6 +81,9 @@ def candidates(path: str, min_reads: int, limit: int) -> list[tuple[dict, int]]:
     return out
 
 
+SHOW_TEXT = False
+
+
 def first_call(base_url: str, body: dict, timeout: int) -> str:
     req = urllib.request.Request(
         base_url.rstrip("/") + "/chat/completions",
@@ -89,6 +92,8 @@ def first_call(base_url: str, body: dict, timeout: int) -> str:
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         msg = json.load(resp)["choices"][0]["message"]
     calls = msg.get("tool_calls") or []
+    if not calls and SHOW_TEXT:
+        print("  TEXT:", (msg.get("content") or "")[:600].replace("\n", " | "), flush=True)
     return ((calls[0].get("function") or {}).get("name") or "?") if calls else "(text)"
 
 
@@ -106,8 +111,17 @@ def main(argv=None) -> int:
     ap.add_argument("--narrow", action="store_true",
                     help="also try each note with the single read tools taken out of "
                          "the tool list for that step")
+    ap.add_argument("--max-tokens", type=int, default=0,
+                    help="set max_tokens on every request (recorded ones may have none, "
+                         "and a server default such as mlx_lm's 512 cuts scripts off)")
+    ap.add_argument("--show-text", action="store_true",
+                    help="print the start of each reply that has no tool call")
     a = ap.parse_args(argv)
+    global SHOW_TEXT
+    SHOW_TEXT = a.show_text
     picked = candidates(a.requests, a.min_reads, a.max_requests)
+    if a.max_tokens:
+        picked = [({**b, "max_tokens": a.max_tokens}, n) for b, n in picked]
     if not picked:
         print("no recorded request offers run_script after enough single reads",
               file=sys.stderr)
