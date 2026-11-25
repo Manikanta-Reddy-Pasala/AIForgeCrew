@@ -5,7 +5,13 @@ the model made 81 reads, one per step, and no script: each of those steps
 re-read the whole conversation. Replays of recorded requests
 (``scripts/script_adoption_probe.py``): with no note 0 of 6 next calls were
 run_script, with a soft note and an example 1 of 6, with this directive note
-2 of 6 early in a run. After :data:`EVERY` single reads in a row
+2 of 6 early in a run (4 of 10 in a second replay). A wording that left the
+edit open ("if you already have what you need, make the change") got 0 of 10:
+the model took the way out. Both wordings drew a prose reply instead of a
+tool call in 4 of 10 replays. On one benchmark run the note came as the model
+finished reading; it explained its plan in prose and looped (65 extra calls).
+
+After :data:`EVERY` single reads in a row
 (and every ``2 * EVERY`` after that) the observation says so. A run_script
 call, an edit or a command starts the count again; plan bookkeeping does
 not. Off switch: ``AIFORGE_CHAT_SCRIPT_NUDGE=0``.
