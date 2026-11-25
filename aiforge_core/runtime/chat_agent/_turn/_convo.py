@@ -344,7 +344,12 @@ def _build_convo(messages, cwd, role, *, readonly_mode, plan_mode,
     from .._tools._script import code_mode_on
     if native and code_mode_on(native=True):
         from .._prompt_text import CODE_MODE_RULE
-        _add_sys_block("read-scripts", CODE_MODE_RULE)
+        from .._tools._script_store import brief as _kept_brief
+        try:
+            _kept = _kept_brief()
+        except Exception:  # noqa: BLE001 — the note never stops a turn
+            _kept = ""
+        _add_sys_block("read-scripts", CODE_MODE_RULE + ("\n" + _kept if _kept else ""))
     if last_user and not readonly_mode and not builder and wants_goal_loop(last_user):
         _add_sys_block("goal-loop", GOAL_LOOP_RULE)
     if (_big and not readonly_mode and not builder

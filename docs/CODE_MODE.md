@@ -87,6 +87,15 @@ Code: `chat_agent/_tools/_script.py`, tests `tests/python/runtime/test_run_scrip
   source is `_tools/script_lib.py`: plain Python on the script's own names,
   sent to the child and run there, so it reads only through the tools. Other
   parts of AIForge can reuse the same helpers.
+- Kept helpers: when no `lib` helper does what it needs, the model writes a
+  function in its script and calls `keep(fn)`. If the script succeeds, the
+  function has a docstring, passes the script checks and stands alone (reads
+  only its own names, parameters, builtins, provided modules, `t`/`text`/
+  `lib`/`open` or other helpers), it is saved as `<config>/script-lib/<name>.py`
+  (`_tools/_script_store.py`, at most 200, oldest dropped). Every later
+  script gets it as `lib.<name>`, checked again when loaded, and the system
+  note lists the kept helpers with their first docstring line, so the next
+  turn reuses a lookup instead of writing it again.
 - A child process runs the script. Each tool call goes over JSON lines on
   stdio back to the parent and runs through `_invoke_tool`, only when the tool
   policy allows it outright and no PreToolUse hook watches it.

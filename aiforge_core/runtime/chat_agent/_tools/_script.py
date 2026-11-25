@@ -563,9 +563,25 @@ def _main():
         lib_g = dict(names, __builtins__=safe, __name__="lib", posixpath=posixpath,
                      Result=Result)
         exec(compile(req["lib"], "<lib>", "exec"), lib_g)
+        for helper in req.get("saved") or []:
+            try:      # kept helpers, checked like scripts when loaded
+                exec(compile(helper["source"], "<lib>", "exec"), lib_g)
+            except Exception:
+                pass
         names["lib"] = ns(**{k: v for k, v in lib_g.items()
                              if callable(v) and not k.startswith("_")
                              and k not in names and k not in ("posixpath", "Result")})
+        lib_g["lib"] = names["lib"]
+
+    kept = []
+
+    def keep(fn):
+        """Save this function for later scripts as lib.<name> (if the script
+        succeeds and it has a docstring and stands alone)."""
+        name = fn if isinstance(fn, str) else getattr(fn, "__name__", "")
+        if name and name not in kept:
+            kept.append(name)
+    names["keep"] = keep
     g = dict(names, __builtins__=safe, __name__="__script__")
     code = compile(req["code"], "<script>", "exec")
     sys.stdout = sys.stderr = buf
@@ -588,6 +604,7 @@ def _main():
                       "error": ("%s: %s" % (type(exc).__name__, exc))[:2000] + where}
     status["output"] = buf.value()
     status["dropped"] = buf.dropped
+    status["kept"] = kept
     send({"done": status})
 
 _main()
@@ -747,7 +764,7 @@ def _path_refusal(name: str, args: dict, cwd: str) -> str | None:
         for cand in {piece, os.path.expanduser(piece)}:
             for base in bases:
                 resolved.add(_norm(os.path.join(base, cand)))
-    if name in _RECURSIVE:
+    if name in _RECURSIVE and not (args.get("path") or args.get("paths")):
         resolved |= {_norm(b) for b in bases}      # a search with no path
     for path in resolved:
         if any(_inside(path, ok) for ok in public):
@@ -953,6 +970,14 @@ def _talk(proc, cwd: str) -> tuple[dict | None, str | None, list[dict]]:
             deadline = time.monotonic() + _GRACE_S
 
 
+def _saved_helpers() -> list[dict]:
+    try:
+        from ._script_store import load
+        return [{"name": h["name"], "source": h["source"]} for h in load()]
+    except Exception:  # noqa: BLE001 — a broken store never stops a script
+        return []
+
+
 def _lib_source() -> str:
     """script_lib.py's source, sent to the child as ``lib`` ("" if missing)."""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "script_lib.py")
@@ -988,7 +1013,7 @@ def _t_run_script(args: dict, cwd: str) -> dict:
         if _send(proc, {
             "code": code, "tools": {k: list(v) for k, v in SCRIPT_TOOLS.items()},
             "builtins": list(SAFE_BUILTINS), "cap": out_chars() + 1,
-            "lib": _lib_source(),
+            "lib": _lib_source(), "saved": _saved_helpers(),
             "sandbox": kind, "sandbox_optional": optional, "cpu_s": wall_s() + 5,
         }, 10):
             done, error, calls = _talk(proc, cwd)
@@ -1025,6 +1050,15 @@ def _t_run_script(args: dict, cwd: str) -> dict:
         out["output"] = printed
         if done.get("error"):
             out["error"] = _clean(str(done["error"])[:2000])
+        wanted = [str(n) for n in done.get("kept") or []][:10]
+        if wanted and out["ok"]:
+            try:
+                from ._script_store import keep as _keep
+                out["kept"], out["keep_refused"] = _keep(code, wanted)
+            except Exception as exc:  # noqa: BLE001
+                out["kept"], out["keep_refused"] = [], [f"could not save: {exc}"]
+        elif wanted:
+            out["kept"], out["keep_refused"] = [], ["the script failed: nothing kept"]
     out["calls"] = calls
     return out
 
@@ -1041,5 +1075,10 @@ def render_script_result(result: dict, cap: int) -> str:
         parts.append(str(result["output"]))
     if result.get("summary"):
         parts.append("[" + str(result["summary"]) + "]")
+    if result.get("kept"):
+        parts.append("[kept for later scripts: "
+                     + ", ".join(f"lib.{n}" for n in result["kept"]) + "]")
+    if result.get("keep_refused"):
+        parts.append("[not kept: " + "; ".join(result["keep_refused"]) + "]")
     body = "\n".join(parts) or json.dumps(result, ensure_ascii=False, default=str)
     return body if len(body) <= cap else body[:cap] + "\n…[cut]"

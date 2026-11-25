@@ -271,6 +271,12 @@ def test_private_paths_are_refused(repo, name, args):
     assert _script._path_refusal(name, args, str(repo))
 
 
+def test_a_narrow_search_inside_a_folder_holding_private_ones_is_allowed(repo, monkeypatch):
+    monkeypatch.setenv("AIFORGE_CONFIG_DIR", str(repo / "cfg"))   # private, inside
+    assert _script._path_refusal("grep", {"pattern": "x", "path": "src"}, str(repo)) is None
+    assert _script._path_refusal("grep", {"pattern": "x"}, str(repo))
+
+
 def test_workspace_root_relative_paths_are_checked(repo, monkeypatch):
     monkeypatch.setattr(_script, "_bases", lambda cwd: [str(repo), "/"])
     assert _script._path_refusal("grep", {"pattern": "K", "path": "proc/self/environ"},
