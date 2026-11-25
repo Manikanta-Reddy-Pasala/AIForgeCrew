@@ -165,6 +165,20 @@ os.environ.setdefault(
 
 
 @pytest.fixture(autouse=True)
+def _no_active_chat_session():
+    """``chat_cancel.set_active`` stores the run's session in a ContextVar.
+    Production runs each turn on its own thread, so the value dies with it;
+    a test that drives a chat turn on pytest's main thread leaves it set for
+    every later test. ``watch_until`` then sees a "live session" and goes to
+    the background instead of running inline (test_handoff_persist ->
+    test_watch_and_schedule)."""
+    from aiforge_core.runtime import chat_cancel as _cc
+    _cc.set_active(None)
+    yield
+    _cc.set_active(None)
+
+
+@pytest.fixture(autouse=True)
 def _no_stale_egress_derivation():
     """The derived allowlist is memoized for a few seconds in production (it
     touches ~20 files and runs on every outbound decision). A test that sets
