@@ -169,12 +169,16 @@ def _loc_for_turn(state: dict) -> "int | None":
     there is none. Before, an unmeasurable turn counted as "1" and three of
     them looked exactly like a stall.
     """
+    # No outcome, or no file_diffs, is "the model reported nothing", not "the
+    # disk did not change": edits made through the shell are listed nowhere.
+    # Counting them as 0 made a shell-editing Doer look like a plateau, so
+    # ask git (None when it cannot answer: no judgement).
     outcome = _coerce_doer_outcome(state.get("doer_outcome"))
     if not outcome:
-        return 0
+        return _worktree_loc()
     diffs = outcome.get("file_diffs") or []
-    if not isinstance(diffs, list):
-        return 0
+    if not isinstance(diffs, list) or not diffs:
+        return _worktree_loc()
     # Ask GIT first — it knows what actually changed, whatever the model chose to
     # report. Only when git cannot answer do we fall back to the model's own
     # accounting. A `None` from git here is "unmeasurable", NOT "no progress".

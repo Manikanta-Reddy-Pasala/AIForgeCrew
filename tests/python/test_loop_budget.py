@@ -124,11 +124,30 @@ def test_loc_for_turn_handles_string_doer_outcome():
     assert state["loc_history"] == [125]
 
 
-def test_loc_for_turn_handles_missing_outcome():
-    """No doer_outcome at all (e.g. Doer crashed) records 0."""
+def test_loc_for_turn_handles_missing_outcome(monkeypatch):
+    """No doer_outcome at all (e.g. Doer crashed): the disk is asked, and a
+    disk that cannot be measured gives no judgement (not a 0)."""
+    monkeypatch.setattr(loop_budget, "_worktree_loc", lambda: None)
     state: dict = {}
-    loop_budget.evaluate_plateau(state, now=0.0)
-    assert state["loc_history"] == [0]
+    assert loop_budget.evaluate_plateau(state, now=0.0) is False
+    assert "loc_history" not in state
+
+
+def test_shell_only_edits_are_measured_from_git(monkeypatch):
+    """A Doer that edits through the shell reports no file_diffs. Counting that
+    as 0 lines made every such turn look like a plateau (loop_budget_kill)."""
+    monkeypatch.setattr(loop_budget, "_worktree_loc", lambda: _growing_shell.pop(0))
+    state: dict = {"doer_outcome": {"summary": "ran sed", "file_diffs": []}}
+    for t in (0.0, 300.0, 600.0, 900.0):
+        loop_budget.evaluate_plateau(state, plateau_turns=3, plateau_delta=50,
+                                     min_elapsed_s=0.0, now=t)
+    assert state["loc_history"] == [100, 300, 520, 800]
+    assert not state.get("loop_budget_kill")
+    monkeypatch.setattr(loop_budget, "_worktree_loc", lambda: 77)
+    assert loop_budget._loc_for_turn({}) == 77
+
+
+_growing_shell = [100, 300, 520, 800]
 
 
 def test_loc_for_turn_uses_content_when_loc_field_missing():
