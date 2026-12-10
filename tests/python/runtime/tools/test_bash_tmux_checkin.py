@@ -220,3 +220,88 @@ def test_real_prompt_is_seen_without_a_newline(real):
     res = B.bash("read -p 'Continue? [y/N] ' x; echo got $x", _run_id=real)
     assert res["returned_because"].startswith("waiting for input")
     _cmd_tools._t_command_kill({"id": res["id"]}, "")
+
+
+@_needs_tmux
+def test_real_multi_line_command_finishes_and_frees_the_pane(real, repo_root):
+    """Each line used to print its own prompt, and the run was read as over
+    only at the first one with nothing after it — never: the pane stayed
+    busy for good, and command_kill could not clear it."""
+    (repo_root / "sub").mkdir()
+    res = B.bash("cd sub\necho one\necho two\n", _run_id=real)
+    assert res["ok"] is True, res
+    assert res["stdout"] == "one\ntwo"
+    assert res["command"] == "cd sub\necho one\necho two\n"
+    assert TJ.busy(B._session_name(real)) is None
+    assert B.bash("pwd", _run_id=real)["stdout"].endswith("/sub")
+    res = B.bash("true\nfalse", _run_id=real)
+    assert res["returncode"] == 1, "the last line's exit code"
+
+
+@_needs_tmux
+def test_real_multi_line_heredoc(real, repo_root):
+    res = B.bash("cat > f.txt <<'EOF'\nhello\nworld\nEOF\ncat f.txt",
+                 _run_id=real)
+    assert res["ok"] is True, res
+    assert res["stdout"] == "hello\nworld"
+
+
+@_needs_tmux
+def test_real_trailing_semicolons_reach_the_shell(real, repo_root):
+    assert B.bash("echo a;", _run_id=real)["stdout"] == "a"
+    (repo_root / "x.txt").write_text("")
+    res = B.bash("find . -name x.txt -exec echo found {} \\;", _run_id=real)
+    assert res["ok"] is True, res
+    assert res["stdout"] == "found ./x.txt"
+    assert B.bash("Enter", _run_id=real)["returncode"] == 127, \
+        "typed as a command, not pressed as a key"
+
+
+@_needs_tmux
+def test_real_long_output_keeps_its_head_and_its_error(real):
+    res = B.bash("seq 1 3000; echo 'error: the real failure' >&2; false",
+                 _run_id=real)
+    assert res["returncode"] == 1
+    assert res["truncated"] is True
+    assert res["stdout"].startswith("1\n2\n"), "history deep enough for it"
+    assert res["stdout"].endswith("error: the real failure")
+
+
+@_needs_tmux
+def test_real_timeout_on_a_command_ignoring_ctrl_c_frees_the_pane(
+        real, monkeypatch):
+    """Ctrl-C at the deadline used to be the end of it: a command that
+    ignored it kept running while the next bash call typed into it. Now its
+    group is killed — or, if even that fails, the pane is held as a job."""
+    monkeypatch.setenv("AIFORGE_CMD_CHECKIN_S", "0")
+    monkeypatch.setattr(TJ, "_KILL_GRACE_S", 0.5)
+    res = B.bash("bash -c 'trap \"\" INT; sleep 5; echo late'", timeout=1,
+                 _run_id=real)
+    assert res["error"] == "timeout"
+    held = TJ.busy(B._session_name(real))
+    if held is not None:
+        assert res["busy"] == held.key
+        _cmd_tools._t_command_kill({"id": held.key}, "")
+    res = B.bash("echo after", _run_id=real)
+    assert res["stdout"] == "after", res
+
+
+def test_a_pane_that_ignores_the_stop_is_held_busy(tmux, repo_root,
+                                                   monkeypatch):
+    """The fake pane never returns to its prompt: after Ctrl-C and the kill,
+    the timeout result names the job holding the pane, and the next bash
+    is refused instead of typed into the running program."""
+    clock = {"t": 0.0}
+
+    def _tick():
+        clock["t"] += 0.5
+        return clock["t"]
+    monkeypatch.setattr(TJ.time, "monotonic", _tick)
+    monkeypatch.setattr(TJ, "_foreground_pgid", lambda name: None)
+    tmux["panes"] = [f"{_prompt(0)}\n", f"{_prompt(0)}\n",
+                     f"{_prompt(0)}\nserve\nlistening\n"]
+    res = B.bash("serve", timeout=1, _run_id="r1")
+    assert res["error"] == "timeout"
+    assert res["busy"].startswith("tmux-")
+    again = B.bash("ls", _run_id="r1")
+    assert again["ok"] is False and again["busy"] == res["busy"]

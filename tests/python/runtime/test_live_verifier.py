@@ -236,3 +236,13 @@ def test_live_verifier_instruction_is_callable_not_templated() -> None:
     # The exact tokens that broke that ticket must be present untouched.
     assert "%{http_code}" in rendered
     assert "${AIFORGE_AUTO_MERGE:-0}" in rendered or "AIFORGE_AUTO_MERGE" in rendered
+
+
+def test_the_verifier_gets_one_bash_tool() -> None:
+    """The run_shell ``bash`` alias shared the real tool's name: the verifier
+    filtered by name and got two ``bash`` tools."""
+    pytest.importorskip("google.adk")
+    from aiforge_core.agents import live_verifier
+    names = [getattr(t, "name", "") for t in live_verifier._tools_factory()]
+    assert names.count("bash") == 1, names
+    assert "file_read" in names

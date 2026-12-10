@@ -33,7 +33,7 @@ from ._integrations import (
     resolve_repo, sonar_report,
 )
 from ._tools import (
-    bash, browse, command_kill, command_output, command_wait, commit,
+    browse, command_kill, command_output, command_wait, commit,
     delegate_to_agent, edit, execute_ipython_cell,
     format, git_add_commit, github_pr, glob, grep, http_get, learn_skill,
     learn_workflow, lsp, ls, mcp, multi_edit, patch, read, run, run_tests,
@@ -125,7 +125,10 @@ def _adk_function_tools_impl(role: "str | None" = None) -> list:
                         confluence_children, confluence_attach,
                         read_lines, rename_symbol,
                         web_crawl]   # a real tool roles name, not an alias
-    aliases = [read, write, patch, edit, str_replace, ls, shell, bash, run,
+    # No ``bash`` alias: ``bash`` is the real tmux tool above. A second tool
+    # of the same name (the run_shell alias) gave an agent filtering by name
+    # two ``bash`` tools — and the model either one.
+    aliases = [read, write, patch, edit, str_replace, ls, shell, run,
                grep, search, http_get, web_fetch,
                commit, git_add_commit,
                todo_write, todowrite, glob, task]

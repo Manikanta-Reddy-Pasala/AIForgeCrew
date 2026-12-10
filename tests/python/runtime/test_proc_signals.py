@@ -112,7 +112,6 @@ def test_kill_process_refuses_init_and_nothing(monkeypatch):
 # ── the callers go through it ───────────────────────────────────────────────
 
 @pytest.mark.parametrize("module,attr", [
-    ("aiforge_core.runtime.tools.bash", "_kill_group_and_reap"),
     ("aiforge_core.runtime.tools.serve", "_kill_pgid"),
     ("aiforge_core.runtime.tools.project_runner", "_kill"),
     ("aiforge_core.runtime.chat_agent._shell", "_kill_proc"),

@@ -486,34 +486,67 @@ def test_a_crashing_gh_is_soft(monkeypatch, tmp_path):
 # ─── batched edits ─────────────────────────────────────────────────────
 
 
-def test_every_edit_must_apply_for_the_batch_to_be_ok(monkeypatch):
-    results = iter([{"ok": True}, {"ok": False, "error": "old_text_not_found"}])
-    monkeypatch.setattr(t, "file_patch", lambda *a: next(results))
-    out = t.multi_edit([{"path": "a.py", "old_text": "a", "new_text": "b"},
-                        {"path": "b.py", "old_text": "c", "new_text": "d"}])
+@pytest.fixture
+def edit_repo(tmp_path, monkeypatch):
+    monkeypatch.setenv("AIFORGE_REPO_ROOT", str(tmp_path))
+    from aiforge_core.runtime import sandbox
+    monkeypatch.setattr(sandbox, "root", lambda: tmp_path)
+    (tmp_path / "a.py").write_text("a = 1\n")
+    (tmp_path / "b.py").write_text("c = 2\n")
+    return tmp_path
+
+
+def test_every_edit_must_apply_for_the_batch_to_be_ok(edit_repo):
+    out = t.multi_edit([{"path": "a.py", "old_text": "a = 1", "new_text": "b = 1"},
+                        {"path": "b.py", "old_text": "zzz", "new_text": "d"}])
     assert out["ok"] is False
     assert [r["i"] for r in out["results"]] == [0, 1]
     assert out["results"][1]["error"] == "old_text_not_found"
 
 
-def test_a_fully_applied_batch_is_ok(monkeypatch):
-    monkeypatch.setattr(t, "file_patch", lambda *a: {"ok": True})
-    assert t.multi_edit([{"path": "a.py", "old_text": "a", "new_text": "b"}])["ok"] is True
+def test_a_failed_batch_writes_nothing(edit_repo):
+    """All or nothing: edit 0 applied in memory is NOT left on disk when edit
+    1 fails, so sending the fixed batch again does not trip on edit 0."""
+    out = t.multi_edit([{"path": "a.py", "old_text": "a = 1", "new_text": "b = 1"},
+                        {"path": "b.py", "old_text": "zzz", "new_text": "d"}])
+    assert out["ok"] is False
+    assert out["results"][0]["written"] is False
+    assert "nothing written" in out["error"]
+    assert (edit_repo / "a.py").read_text() == "a = 1\n"
+    assert (edit_repo / "b.py").read_text() == "c = 2\n"
 
 
-def test_the_openhands_key_spelling_is_accepted(monkeypatch):
-    seen: dict = {}
-
-    def _patch(path, old, new):
-        seen.update(path=path, old=old, new=new)
-        return {"ok": True}
-    monkeypatch.setattr(t, "file_patch", _patch)
-    t.multi_edit([{"path": "a.py", "old_str": "a", "new_str": "b"}])
-    assert seen == {"path": "a.py", "old": "a", "new": "b"}
+def test_a_fully_applied_batch_is_ok(edit_repo):
+    out = t.multi_edit([{"path": "a.py", "old_text": "a = 1", "new_text": "b = 1"},
+                        {"path": "a.py", "old_text": "b = 1", "new_text": "b = 9"},
+                        {"path": "b.py", "old_text": "c = 2", "new_text": "c = 3"}])
+    assert out["ok"] is True, out
+    assert (edit_repo / "a.py").read_text() == "b = 9\n"
+    assert (edit_repo / "b.py").read_text() == "c = 3\n"
 
 
-def test_a_non_object_edit_is_reported_not_raised(monkeypatch):
-    monkeypatch.setattr(t, "file_patch", lambda *a: {"ok": True})
+def test_a_batch_keeps_a_crlf_file_crlf(edit_repo):
+    (edit_repo / "w.c").write_bytes(b"int a = 1;\r\nint b = 2;\r\n")
+    out = t.multi_edit([{"path": "w.c", "old_text": "int b = 2;",
+                         "new_text": "int b = 5;"}])
+    assert out["ok"] is True, out
+    assert (edit_repo / "w.c").read_bytes() == b"int a = 1;\r\nint b = 5;\r\n"
+
+
+def test_the_openhands_key_spelling_is_accepted(edit_repo):
+    out = t.multi_edit([{"path": "a.py", "old_str": "a = 1", "new_str": "b = 1"}])
+    assert out["ok"] is True, out
+    assert (edit_repo / "a.py").read_text() == "b = 1\n"
+
+
+def test_a_non_utf8_file_in_a_batch_is_an_error_not_a_crash(edit_repo):
+    (edit_repo / "l.txt").write_bytes(b"caf\xe9\n")
+    out = t.multi_edit([{"path": "l.txt", "old_text": "caf", "new_text": "x"}])
+    assert out["ok"] is False
+    assert out["results"][0]["error"] == "not_utf8"
+
+
+def test_a_non_object_edit_is_reported_not_raised(edit_repo):
     out = t.multi_edit(["oops"])
     assert out["ok"] is False
     assert out["results"][0]["error"] == "not an object"

@@ -9,8 +9,9 @@ up much later at the post-merge build/test. Order of preference per file:
    (``bash -n``), C (``gcc -fsyntax-only``), C++ (``g++ -fsyntax-only``), Java
    (``javac``), Go (``gofmt -e``), JS (``node --check``), Ruby (``ruby -c``),
    PHP (``php -l``). None of these RUN the code; they only parse it.
-3. Anything else (or a checker not installed) → the brace-balance truncation
-   heuristic (+ a Java/Kotlin Python-kwarg sniff).
+3. A brace language with no checker installed (or JSX node cannot parse) →
+   the brace-balance truncation heuristic (+ a Java/Kotlin Python-kwarg
+   sniff). Prose, markup and config files pass; so does an empty file.
 
 Isolation-aware: a subtask builds ONE file, so cross-file references (a missing
 sibling header / symbol / package) can't resolve yet — those errors are treated
@@ -27,8 +28,6 @@ import tempfile
 from aiforge_core.config import languages as _languages
 
 _PAIRS: tuple[tuple[str, str], ...] = (("{", "}"), ("(", ")"), ("[", "]"))
-_KWARG_PATTERN = re.compile(r"\b\w+\s*=\s*\w+[\s,]")
-_ANNOTATION_PATTERN = re.compile(r"@\w+\s*\(")
 
 # stderr fragments that mean "a reference to another file couldn't resolve"
 # (an isolation artifact when validating a single subtask's file), NOT a syntax
@@ -101,27 +100,96 @@ def _external_syntax(path: str, content: str) -> tuple[bool, str] | None:
         low = err.lower()
         if any(m in low for m in _ISOLATION_MARKERS):
             return True, ""             # cross-file ref, not a syntax error
+        if binary == "node":
+            return _node_retry(fp, content, low, ext, err)
         return False, f"{ext.lstrip('.')} syntax: {_last_err_line(err)}"
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
 
+# node parses a .js file as a CommonJS script with no JSX. Valid code written
+# for a bundler or an ES module fails that parse: these errors mean "another
+# parse mode", not "broken file".
+_NODE_MODULE_ERRS = ("outside a module", "cannot use import statement",
+                     "unexpected token 'export'", "import.meta",
+                     "await is only valid")
+_JSX_RE = re.compile(r"<\s*/?\s*[A-Za-z][\w.:-]*[^<>]*>|<>|</>")
+
+
+def _node_retry(fp: str, content: str, low: str, ext: str,
+                err: str) -> tuple[bool, str] | None:
+    """A ``node --check`` failure on a file that may simply be in another
+    parse mode. ES module syntax → checked again as a module (``.mjs``). JSX
+    → no checker here (None: the caller's heuristic decides). Else the
+    error stands."""
+    if any(m in low for m in _NODE_MODULE_ERRS) and ext != ".mjs":
+        mjs = os.path.splitext(fp)[0] + ".mjs"
+        try:
+            os.replace(fp, mjs)
+            proc = subprocess.run(["node", "--check", mjs], capture_output=True,
+                                  text=True, timeout=25)
+        except Exception:  # noqa: BLE001
+            return None
+        if proc.returncode == 0:
+            return True, ""
+        err = proc.stderr or proc.stdout or ""
+        low = err.lower()
+    if _JSX_RE.search(content) and ("unexpected token" in low
+                                    or "invalid regular expression" in low
+                                    or "unterminated regular" in low):
+        return None
+    return False, f"{ext.lstrip('.')} syntax: {_last_err_line(err)}"
+
+
+#: Brace languages, where an unbalanced ``{}``/``()``/``[]`` count means a cut
+#: draft. Only these: in prose, markup and config (.md .txt .yaml .html …) a
+#: lone ":)" or "[1" is normal and refused a valid write; in shell a ``case``
+#: arm's ``a)`` is unpaired by design.
+_BRACE_EXTS = frozenset((
+    ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".cs", ".java", ".kt",
+    ".kts", ".scala", ".groovy", ".gradle", ".go", ".rs", ".swift", ".dart",
+    ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".php",
+))
+
+
 def _fallback_syntax_check(path, content):
-    """Brace-balance truncation heuristic (+ a Java/Kotlin python-kwargs sniff) for languages with no installed syntax checker. Returns (ok, error_msg)."""
-    # 3. Fallback — brace-balance truncation heuristic (+ Java/Kotlin kwarg sniff)
-    #    for languages with no installed checker.
+    """Brace-balance truncation heuristic (+ a Java/Kotlin python-kwargs sniff)
+    for brace languages with no installed syntax checker; anything else
+    passes. Returns (ok, error_msg)."""
+    if os.path.splitext(str(path))[1].lower() not in _BRACE_EXTS:
+        return True, ""
     for opener, closer in _PAIRS:
         n_open = content.count(opener)
         n_close = content.count(closer)
         if n_open != n_close:
             return False, f"unbalanced {opener}{closer} ({n_open} vs {n_close})"
 
-    if path.endswith((".java", ".kt")):
-        if _KWARG_PATTERN.search(content) and "(" in content:
-            if not _ANNOTATION_PATTERN.search(content):
-                return False, "java/kotlin: looks like Python-style kwargs in call"
+    if path.endswith((".java", ".kt")) and _python_kwargs_call(content):
+        return False, "java/kotlin: looks like Python-style kwargs in call"
 
     return True, ""
+
+
+# A call whose arguments are ALL ``name = value`` pairs, two or more of them:
+# ``f(a = 1, b = 2)``. Not a plain assignment (``int x = y + 1;``), not a
+# ``for (i = 0, j = 1; …)`` header, not an annotation (``@Bean(name = "x")``),
+# not a comparison (``==``) — the old sniff refused all of those.
+_KWARGS_CALL_RE = re.compile(
+    r"(?<![@\w.])(?P<fn>[A-Za-z_]\w*)\s*\(\s*\w+\s*=(?!=)[^=;(){}]+?,"
+    r"\s*\w+\s*=(?!=)[^=;(){}]+?\)")
+_NOT_CALLS = frozenset(("for", "while", "if", "switch", "catch", "synchronized",
+                        "try", "when", "return"))
+
+
+def _python_kwargs_call(content: str) -> bool:
+    for m in _KWARGS_CALL_RE.finditer(content):
+        if m.group("fn") in _NOT_CALLS:
+            continue
+        start = content.rfind("\n", 0, m.start()) + 1
+        if content[start:m.start()].lstrip().startswith("@"):
+            continue                     # inside an annotation
+        return True
+    return False
 
 
 def validate_syntax(path: str, content: str) -> tuple[bool, str]:
@@ -129,7 +197,10 @@ def validate_syntax(path: str, content: str) -> tuple[bool, str]:
     (see module docstring). Best-effort: a missing toolchain degrades to the
     brace-balance truncation heuristic, never a false reject."""
     if not content or not content.strip():
-        return False, "empty file content"
+        # An empty file is a valid file (``__init__.py``, ``.gitkeep``, a
+        # placeholder); refusing it blocked those writes outright. A rewrite
+        # that would empty a real file is the truncation guard's to catch.
+        return True, ""
 
     # 1. Python — in-process compile() is authoritative and needs no toolchain.
     #    (Don't brace-count Python: delimiters inside string literals/comments —

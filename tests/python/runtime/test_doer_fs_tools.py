@@ -85,14 +85,26 @@ def test_a_read_is_cached_until_the_file_changes(repo, monkeypatch):
     p = repo / "a.py"
     p.write_text("first\n")
     assert _fs.file_read("a.py")["content"] == "first\n"
-    # same mtime → the cache answers even though the bytes changed underneath
+    # same mtime and size → the cache answers even though the bytes changed
     mt = p.stat().st_mtime_ns
-    p.write_text("second\n")
+    p.write_text("fir2t\n")
     os.utime(p, ns=(mt, mt))
     assert _fs.file_read("a.py")["content"] == "first\n"
     # a real mtime bump misses the cache
     os.utime(p, ns=(mt + 1000, mt + 1000))
-    assert _fs.file_read("a.py")["content"] == "second\n"
+    assert _fs.file_read("a.py")["content"] == "fir2t\n"
+
+
+def test_a_rewrite_within_the_same_mtime_is_not_served_stale(repo):
+    """A coarse-mtime filesystem can give a rewrite the same mtime: the size
+    tells the cache the file changed."""
+    p = repo / "a.py"
+    p.write_text("first\n")
+    assert _fs.file_read("a.py")["content"] == "first\n"
+    mt = p.stat().st_mtime_ns
+    p.write_text("second, longer\n")
+    os.utime(p, ns=(mt, mt))
+    assert _fs.file_read("a.py")["content"] == "second, longer\n"
 
 
 def test_the_read_cache_is_bounded(repo, monkeypatch):
@@ -115,6 +127,30 @@ def test_a_write_creates_parents_and_records_the_touch(repo):
     assert out == {"ok": True, "path": "app/store.py", "bytes": 6}
     assert (repo / "app/store.py").read_text() == "x = 1\n"
     assert _fs.touched_paths() == ["app/store.py"]
+
+
+def test_a_write_and_a_patch_keep_a_crlf_file_crlf(repo):
+    """write_text turned every CRLF into LF: a one-line fix became a diff of
+    the whole file."""
+    (repo / "w.c").write_bytes(b"int a = 1;\r\nint b = 2;\r\n")
+    assert _fs.file_patch("w.c", "int b = 2;", "int b = 5;")["ok"]
+    assert (repo / "w.c").read_bytes() == b"int a = 1;\r\nint b = 5;\r\n"
+    assert _fs.file_write("w.c", "int a = 1;\nint b = 6;\n")["ok"]
+    assert (repo / "w.c").read_bytes() == b"int a = 1;\r\nint b = 6;\r\n"
+    assert _fs.file_write("n.c", "int c;\n")["ok"]
+    assert (repo / "n.c").read_bytes() == b"int c;\n", "a new file as typed"
+
+
+def test_a_patch_on_a_non_utf8_file_is_an_error_not_a_crash(repo):
+    (repo / "latin.txt").write_bytes(b"caf\xe9\n")
+    out = _fs.file_patch("latin.txt", "caf", "x")
+    assert out["ok"] is False and out["error"] == "not_utf8"
+    assert (repo / "latin.txt").read_bytes() == b"caf\xe9\n"
+
+
+def test_an_empty_init_file_can_be_written(repo):
+    assert _fs.file_write("pkg/__init__.py", "")["ok"] is True
+    assert (repo / "pkg/__init__.py").read_text() == ""
 
 
 def test_an_oversized_doer_write_warns_but_still_lands(repo, monkeypatch):
