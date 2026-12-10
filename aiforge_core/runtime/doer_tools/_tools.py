@@ -121,7 +121,11 @@ def subtask_update(slug: str, status: str) -> dict:
         # flips this row's status in real time (the store write alone only
         # shows up on reload). Best-effort — no session / no emitter = no-op.
         try:
-            _sid = os.environ.get("AIFORGE_CURRENT_SESSION", "")
+            # The run's own chat first: the env var is process-wide and any
+            # other chat's turn rewrites it.
+            from aiforge_core.runtime import request_context
+            _sid = (request_context.context_session_id()
+                    or os.environ.get("AIFORGE_CURRENT_SESSION", ""))
             if _sid:
                 from aiforge_core.runtime import chat_approve
                 chat_approve.emit(int(_sid),

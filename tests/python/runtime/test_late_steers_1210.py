@@ -7,7 +7,7 @@ from aiforge_core.runtime import chat_interject, chat_late_steers as late
 
 def test_kept_messages_start_the_next_turn_when_the_run_finishes(monkeypatch):
     started = []
-    monkeypatch.setattr(late, "_starter", lambda sid, text, mode: started.append((sid, text, mode)))
+    monkeypatch.setattr(late, "_starter", lambda sid, text, opts: started.append((sid, text, opts["mode"])))
     monkeypatch.setattr(late, "_mode_of", lambda sid: "plan")
     monkeypatch.setattr("aiforge_core.runtime.chat_runs.settle", lambda sid, timeout=0: True)
     assert late.keep(7001, ["also update the README", "  "])
@@ -57,7 +57,7 @@ def test_side_message_in_the_closing_window_is_not_a_side_task(monkeypatch):
     monkeypatch.setattr(side, "_is_running", lambda sid: True)
     monkeypatch.setattr("aiforge_core.runtime.chat_status.is_status_request", lambda t: False)
     monkeypatch.setattr(side, "create", lambda *a, **k: (_ for _ in ()).throw(AssertionError("side task")))
-    monkeypatch.setattr(late, "deliver", lambda sid, texts: delivered.append((sid, texts)))
+    monkeypatch.setattr(late, "deliver", lambda sid, texts, opts=None: delivered.append((sid, texts)))
     monkeypatch.setattr(late, "_starter", lambda *a: None)
     chat_interject.set_steerable(7005, True)
     chat_interject.clear(7005)                     # the run is saving its answer

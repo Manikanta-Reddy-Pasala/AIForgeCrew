@@ -271,57 +271,55 @@ def _reset_turn_context(ctx: _TurnResetContext) -> None:
         pass
 
 
-def _keep_side_replies(session_id, steps: list, cancelled) -> None:
+def _keep_side_replies(session_id, steps: list, cancelled, run=None) -> None:
     """What was said beside the run goes into the turn's stored steps: the
     answers given while it worked, and a line for a message that arrived too
-    late for any step to read (it was dropped without a word)."""
+    late for any step to read.
+
+    The run stops taking messages and takes the unread ones in ONE step
+    (``chat_late_steers.close_run``): a message accepted between a drain and
+    a later clear used to be dropped unseen. Unread messages of a finished run
+    start the next turn, the way this run was started; a stopped run keeps
+    their change to the chat's goals ("continue" must not forget them)."""
     try:
-        from aiforge_core.runtime import chat_interject, chat_runs, chat_steer
+        from aiforge_core.runtime import chat_late_steers, chat_runs
         chat_runs.place_notes(session_id, steps)
-        late = [] if cancelled else [
-            t for k, t in chat_interject.drain_items(session_id) if k != "reject"]
-        if late:
-            # Not read by any step: it starts the next turn on its own once
-            # this run has finished (runtime/chat_late_steers).
-            from aiforge_core.runtime import chat_late_steers
-            said = (chat_steer.LATE_AUTOSENT if chat_late_steers.keep(session_id, late)
-                    else chat_steer.LATE_REPLY)
-            ev = chat_steer.reply_event(late, said)
+        ev = chat_late_steers.close_run(session_id, bool(cancelled),
+                                        chat_late_steers.run_opts(run))
+        if ev is not None:
             steps.append(ev)
             chat_runs.publish(session_id, ev)     # a no-op once the run is done
     except Exception as exc:  # noqa: BLE001 — never blocks saving the turn
         _af_log.warning("side replies not kept (session %s): %s", session_id, exc)
 
 
-def _keep_unread_steers(session_id) -> None:
-    """Messages sent while the run worked that it never read (it was stopped
-    first): their change to the chat's goals is kept (runtime/chat_goals) —
-    "continue" must not forget them."""
-    try:
-        from aiforge_core.runtime import chat_goals, chat_interject
-        if not chat_goals.enabled():
-            return
-        chat_goals.keep_unread(session_id, [
-            text for kind, text in chat_interject.drain_items(session_id)
-            if kind != "reject"])
-    except Exception:  # noqa: BLE001 — never block a turn's end over goals
-        pass
+def _owns_session(session_id, run) -> bool:
+    """``run`` is still the session's current run. After a kill-all a new turn
+    of the chat may have started: the old producer, winding down, must not
+    finish or clear that turn's cancel/approve/steer state."""
+    if run is None:
+        return True
+    from aiforge_core.runtime import chat_runs
+    current = chat_runs.get(session_id)
+    return current is None or current is run
 
 
 def _persist_produce_turn(session_id, cwd, prompt, final_text, steps, awaiting,
-                          team, path, turn_mode, turn_t0, cancelled) -> None:
+                          team, path, turn_mode, turn_t0, cancelled,
+                          run=None) -> None:
     """Finish the session's cancel/approve/steer gates, persist the turn, and
     kick the simple/plan memory writebacks (skipping cancelled turns and the
     parallel-team path, whose own runners cover it)."""
     import time as _time
 
     from aiforge_core.runtime import chat_approve, chat_cancel, chat_interject, chat_persist
-    chat_cancel.finish(session_id)
-    _keep_side_replies(session_id, steps, cancelled)
-    if cancelled:
-        _keep_unread_steers(session_id)
-    chat_interject.clear(session_id)   # no stale steers next turn
-    chat_approve.finish(session_id)
+    if _owns_session(session_id, run):
+        chat_cancel.finish(session_id)
+        _keep_side_replies(session_id, steps, cancelled, run)
+        chat_interject.clear(session_id)   # no stale steers next turn
+        chat_approve.finish(session_id)
+    else:
+        chat_cancel.finish_if_owner(session_id, getattr(run, "cancel_token", None))
     chat_persist.persist_turn(
         session_id=session_id, cwd=cwd, prompt=prompt, final_text=final_text,
         steps=steps, team=(team or path["parallel"]), cancelled=cancelled,
@@ -413,7 +411,7 @@ def _finalize_produce_turn(session_id, cwd, prompt, final_text, steps, awaiting,
         try:
             _persist_produce_turn(session_id, cwd, prompt, final_text, steps,
                                   awaiting, team, path, _turn_mode, _turn_t0,
-                                  cancelled)
+                                  cancelled, run)
         except Exception as exc:  # noqa: BLE001
             # A failed save used to skip run.finish() below: the run stayed
             # "running" forever, the chat stayed busy and every new message

@@ -533,3 +533,70 @@ def test_a_cue_or_a_stop_never_asks_the_router(env, monkeypatch):
     r = env.client.post(f"/api/chat/sessions/{pid}/side", json={"content": "stop that now"}).json()
     assert r["action"] == "steer" and asked == []
     chat_interject.clear(pid)
+
+
+# ── review fixes 12-10 ───────────────────────────────────────────────────────
+
+def test_router_answer_after_the_run_ended_is_an_ordinary_turn(env, monkeypatch):
+    from aiforge_core.runtime import chat_side_router
+    pid = env.parent()
+
+    def separate_but_run_gone(*a, **k):
+        env.running.discard(pid)                 # the run ended meanwhile
+        return True
+    monkeypatch.setattr(chat_side_router, "is_separate", separate_but_run_gone)
+    r = env.client.post(f"/api/chat/sessions/{pid}/side",
+                        json={"content": "write a short summary of what docs/api.md covers"}).json()
+    assert r == {"action": "send"} and env.store.child_sessions(pid) == []
+
+
+def test_router_answer_while_the_run_ends_takes_the_late_path(env, monkeypatch):
+    import time
+
+    from aiforge_core.runtime import chat_interject, chat_late_steers, chat_runs, chat_side_router
+    monkeypatch.setattr(chat_runs, "_ensure_watchdog", lambda: None)
+    monkeypatch.setattr(chat_side_router, "is_separate", lambda *a, **k: True)
+    monkeypatch.setattr(chat_late_steers, "_starter", lambda *a: None)
+    delivered = []
+    monkeypatch.setattr(chat_late_steers, "deliver",
+                        lambda sid, texts, opts=None: delivered.append((texts, opts)))
+    pid = env.parent()
+    run = chat_runs.start(pid)
+    run.turn_opts = {"mode": "plan"}
+    q = run.subscribe()
+    run.publish({"type": "done"})               # answered: note() keeps nothing now
+    chat_interject.set_steerable(pid, True)
+    chat_interject.close(pid)                   # the run is saving its answer
+    r = env.client.post(f"/api/chat/sessions/{pid}/side",
+                        json={"content": "write a short summary of what docs/api.md covers"}).json()
+    assert r["action"] == "steer" and r["late"] and env.store.child_sessions(pid) == []
+    for _ in range(50):
+        if delivered:
+            break
+        time.sleep(0.02)
+    assert delivered and delivered[0][1] == {"mode": "plan"}
+    seen = []
+    while not q.empty():
+        seen.append(q.get_nowait())
+    assert any(isinstance(e, dict) and e.get("role") == "reply" for e in seen)   # shown live
+    chat_runs.finish_all()
+
+
+def test_stop_stops_the_side_tasks_the_router_started(env, monkeypatch):
+    from aiforge_core.api.routes._chat import _message
+    pid = env.parent()
+    mine = env.st.create(pid, "what does the retry helper do?", auto=True)
+    asked = env.st.create(pid, "what does the cache helper do?")     # the user's own
+    stopped = []
+    monkeypatch.setattr(_message, "chat_session_stop", lambda sid: stopped.append(sid) or {})
+    assert env.st.stop_auto(pid) == 1
+    assert stopped == [mine["id"]]
+    assert asked["id"] not in stopped
+
+
+def test_stop_endpoint_stops_router_side_tasks(env, monkeypatch):
+    calls = []
+    monkeypatch.setattr(env.st, "stop_auto", lambda sid: calls.append(sid) or 1)
+    pid = env.parent()
+    r = env.client.post(f"/api/chat/sessions/{pid}/stop").json()
+    assert calls == [pid] and r["stopped"] is True

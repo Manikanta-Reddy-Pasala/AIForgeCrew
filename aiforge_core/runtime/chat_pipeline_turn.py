@@ -288,6 +288,10 @@ def _bind_team_session(session_id, q) -> None:
     chat_cancel.set_active(session_id)
     if session_id is None:
         return
+    # This driver reads its own run's cancel token, not whichever a later turn
+    # of the chat registered after a kill-all.
+    from aiforge_core.runtime import chat_runs
+    chat_cancel.bind(session_id, getattr(chat_runs.get(session_id), "cancel_token", None))
     # A wait for a model that is down (llm/model_wait) shows in the team chat.
     from aiforge_core.llm import model_wait
     model_wait.bind_status_sink(lambda st: q.put(
@@ -323,14 +327,17 @@ def _close_turn(session_id, cwd, raw_prompt, final_text, steps, sub_items,
                                           run_ok, cancelled)
         except Exception:  # noqa: BLE001
             pass
+        from aiforge_core.runtime import chat_runs as _runs
+        own = chat_run is None or _runs.get(session_id) is chat_run
         try:
             # What was said beside the run (a status answer, the reply to a
             # mid-run message) is stored with the turn.
-            from aiforge_core.runtime import chat_runs as _runs
-            if chat_run is None or _runs.get(session_id) is chat_run:
+            if own:
                 steps.extend(_runs.take_notes(session_id))
         except Exception:  # noqa: BLE001
             pass
+        if own:
+            _take_late_messages(session_id, cancelled, chat_run, steps, q.put)
         try:
             from aiforge_core.runtime import chat_persist
             chat_persist.persist_turn(
@@ -346,9 +353,26 @@ def _close_turn(session_id, cwd, raw_prompt, final_text, steps, sub_items,
         chat_approve.clear_emitter(session_id)
         chat_approve.finish(session_id)
         chat_cancel.finish(session_id)
-        # Team mode does NOT fold steers mid-run — but still clear so a queued
-        # steer can't leak into the next turn.
+        # Closed (and its unread messages taken) above; this only catches a
+        # path that never got there, so nothing queued leaks into the next turn.
         chat_interject.clear(session_id)
+
+
+def _take_late_messages(session_id, cancelled, chat_run, steps, emit) -> None:
+    """The run stops taking messages and takes the ones no step read, in one
+    step: they start the next turn (runtime/chat_late_steers) and the reply
+    saying so is stored with this turn and shown. Clearing them unread lost a
+    message typed while the team run was finishing, without a word."""
+    try:
+        from aiforge_core.runtime import chat_late_steers, chat_runs
+        run = chat_run if chat_run is not None else chat_runs.get(session_id)
+        ev = chat_late_steers.close_run(session_id, cancelled,
+                                        chat_late_steers.run_opts(run))
+        if ev is not None:
+            steps.append(ev)
+            emit(ev)
+    except Exception as exc:  # noqa: BLE001 — never blocks saving the turn
+        log.warning("late messages not kept (session %s): %s", session_id, exc)
 
 
 def _hand_off_turn(q, session_id, cwd, raw_prompt, final_text, steps,
@@ -446,6 +470,9 @@ def _persist_fallback_turn(session_id, cwd, raw_prompt, fb_final, fb_steps,
         fb_steps = [*fb_steps, *chat_runs.take_notes(session_id)]
     except Exception:  # noqa: BLE001
         pass
+    late: list = []
+    _take_late_messages(session_id, cancelled_fb, None, late, lambda ev: None)
+    fb_steps = [*fb_steps, *late]
     chat_persist.persist_turn(
         session_id=session_id, cwd=cwd, prompt=raw_prompt, final_text=fb_final,
         steps=fb_steps, team=False, cancelled=cancelled_fb, awaiting=False,
@@ -455,6 +482,7 @@ def _persist_fallback_turn(session_id, cwd, raw_prompt, fb_final, fb_steps,
     from aiforge_core.runtime import chat_interject as _ci
     _ca.finish(session_id)          # a fallback torn down mid-approval would
     _ci.clear(session_id)           # otherwise leak _PENDING/_REVIEW for next turn
+    return late[0] if late else None
 
 
 def _run_pipeline_fallback(raw_prompt, cwd, session_id, started_at):
@@ -466,7 +494,8 @@ def _run_pipeline_fallback(raw_prompt, cwd, session_id, started_at):
 
         from .chat_agent import run_chat_agent
         if session_id is not None:
-            _cc.start(session_id)   # re-arm so Stop can halt the fallback
+            # re-arm so Stop can halt the fallback (and this thread reads it)
+            _cc.bind(session_id, _cc.start(session_id))
         yield {"type": "agent", "role": "fallback",
                "text": "(pipeline unavailable — using the lightweight agent)"}
         fb_final = ""
@@ -481,8 +510,10 @@ def _run_pipeline_fallback(raw_prompt, cwd, session_id, started_at):
             if ev.get("type") != "done":
                 yield ev
         if session_id is not None:
-            _persist_fallback_turn(session_id, cwd, raw_prompt, fb_final,
-                                   fb_steps, started_at)
+            late = _persist_fallback_turn(session_id, cwd, raw_prompt, fb_final,
+                                          fb_steps, started_at)
+            if late is not None:
+                yield late          # the reply to a message typed as it ended
     except Exception:
         pass
 

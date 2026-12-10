@@ -212,16 +212,28 @@ def peek_texts(session_id: int) -> list:
 
 def clear(session_id: int) -> None:
     """Drop any queued steer messages for ``session_id`` (no leak across turns)."""
+    close(session_id)
+
+
+def close(session_id: int) -> "list[tuple[str, str]]":
+    """End the session's run for steering and take what it never read.
+
+    One lock acquisition: the run stops accepting messages (a ``push`` with
+    ``require_steerable`` is refused from here on, and counts as late) AND the
+    queue is drained. A separate drain then clear left a gap in which a
+    message was accepted and then dropped by the clear, unseen. Returns the
+    unread ``(kind, text)`` pairs, oldest first."""
     if session_id is None:
-        return
+        return []
     with _LOCK:
-        _QUEUES.pop(session_id, None)
+        msgs = _QUEUES.pop(session_id, None)
         _GOALS.pop(session_id, None)
         _GOAL_READERS.discard(session_id)
         if session_id in _STEERABLE:
             _ENDED.add(session_id)
         _STEERABLE.discard(session_id)
         _APPLIED.pop(session_id, None)
+    return [m if isinstance(m, tuple) else ("steer", str(m)) for m in (msgs or [])]
 
 
 def run_ended(session_id: int) -> bool:

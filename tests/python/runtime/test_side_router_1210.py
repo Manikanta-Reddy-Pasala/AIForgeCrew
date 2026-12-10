@@ -15,6 +15,7 @@ def _model(monkeypatch, answer):
         return answer
     monkeypatch.setattr(client, "complete", complete)
     monkeypatch.setattr(r, "running_work", lambda sid: "- fix the failing Maven build in billing/")
+    monkeypatch.setattr(r, "_parallel_ok", lambda role: True)   # a free model slot
     return calls
 
 

@@ -263,8 +263,11 @@ def pump(parent_id: int) -> None:
             editing = editing or bool(task.get("edits"))
 
 
-def create(parent_id: int, content: str, mode: str = "simple") -> dict:
-    """Make a side task under ``parent_id`` and start it if it may run now."""
+def create(parent_id: int, content: str, mode: str = "simple",
+           auto: bool = False) -> dict:
+    """Make a side task under ``parent_id`` and start it if it may run now.
+    ``auto``: the side router made it, not the user (Stop of the chat stops
+    it too — see :func:`stop_auto`)."""
     from aiforge_core.runtime import chat_store
     parent = chat_store.get_session(parent_id)
     if not parent:
@@ -284,7 +287,7 @@ def create(parent_id: int, content: str, mode: str = "simple") -> dict:
         chat_store.set_session_task(child["id"], parent["id"], {
             "state": QUEUED, "prompt": text, "mode": mode,
             "edits": edits_files(text, mode), "posted": False,
-            "created": time.time()})
+            "created": time.time(), **({"auto": True} if auto else {})})
         # Same workspace as the chat it belongs to: it reads what that chat has
         # written and edits are serialised (see pump), not copied.
         if parent.get("workdir"):
@@ -304,6 +307,29 @@ def create(parent_id: int, content: str, mode: str = "simple") -> dict:
             pass
     pump(parent["id"])
     return _view(chat_store.get_session(child["id"]) or child)
+
+
+def stop_auto(parent_id: int) -> int:
+    """Stop of the chat: the side tasks the router started from its messages
+    stop with it (queued ones never start). The user asked for one message's
+    work in that chat, not for a separate chat; one they started themselves
+    keeps going. Returns how many were stopped."""
+    from ._message import chat_session_stop
+    stopped = 0
+    with _LOCK:
+        kids = [c for c in _children(parent_id) if (c.get("task") or {}).get("auto")]
+        for c in kids:
+            if (c.get("task") or {}).get("state") == QUEUED:
+                _set_task(c, state=STOPPED, ended=time.time())
+                stopped += 1
+    for c in kids:
+        if (c.get("task") or {}).get("state") == RUNNING:
+            try:
+                chat_session_stop(c["id"])
+                stopped += 1
+            except Exception as exc:  # noqa: BLE001 — the chat's own Stop goes on
+                _log.warning("side task %s not stopped: %s", c["id"], exc)
+    return stopped
 
 
 # ── reporting back ───────────────────────────────────────────────────────────
@@ -553,9 +579,17 @@ def chat_side_message(session_id: int, body: _SideBody) -> dict:
     if want == "auto":
         want, by_default = _classify(body.content)
         if want == "steer" and by_default and _separate(session_id, body.content):
-            # Nothing to do with the running work: its own agent, in
-            # parallel, so the run is neither disturbed nor slowed down.
-            want, auto_side = "task", True
+            # The router's call takes a moment: the run may have ended
+            # meanwhile. Gone: the message is an ordinary turn. Ending (it
+            # takes no more messages): the late path below starts the next
+            # turn with it, as for any message typed as the run ends.
+            from aiforge_core.runtime import chat_interject
+            if not _is_running(session_id):
+                return {"action": "send"}
+            if not chat_interject.run_ended(session_id):
+                # Nothing to do with the running work: its own agent, in
+                # parallel, so the run is neither disturbed nor slowed down.
+                want, auto_side = "task", True
     if want == "steer":
         from aiforge_core.runtime import chat_runs, chat_status
 
@@ -572,14 +606,19 @@ def chat_side_message(session_id: int, body: _SideBody) -> dict:
             # answer): the message starts the next turn, not a side task.
             import threading
             threading.Thread(target=chat_late_steers.deliver,
-                             args=(session_id, [body.content]),
+                             args=(session_id, [body.content],
+                                   chat_late_steers.run_opts(chat_runs.get(session_id))),
                              name="chat-late-message", daemon=True).start()
-            chat_runs.note(session_id, _late_event(body.content))
+            ev = _late_event(body.content)
+            # The run has answered, so note() keeps nothing now: show it live
+            # at least (its next turn stores the message itself).
+            if not chat_runs.note(session_id, ev):
+                chat_runs.publish(session_id, ev)
             return {"action": "steer", "queued": True, "session_id": session_id,
-                    "late": True}
+                    "late": True, "text": ev["text"]}
         # This run cannot be steered (best-of-N): the message still deserves
         # an answer, so it runs beside it.
-    task = create(session_id, body.content, body.mode)
+    task = create(session_id, body.content, body.mode, auto=auto_side)
     # Started beside the run, but typed in THIS chat: it shows here as the
     # user's bubble too, not only as a toast and a side task elsewhere.
     from aiforge_core.runtime import chat_runs, chat_steer
