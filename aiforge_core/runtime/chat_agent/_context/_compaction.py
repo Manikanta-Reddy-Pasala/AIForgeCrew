@@ -346,39 +346,51 @@ def _middle_facts(middle: list[dict]) -> tuple[list[str], list[str], list[str]]:
     """``(edited, read, errors)`` from the dropped middle, taken verbatim from the
     calls and results (no model): the paths a tool wrote or read, and the first
     error line of a failing result. A tally of tool names loses exactly these."""
-    import json as _json
-
     from aiforge_core.runtime.tools.mutating import FILE_WRITE_TOOLS
 
-    from .._shell import _ARGS_RE
+    from .._shell import search_args_json
     edited: list[str] = []
     read: list[str] = []
     errors: list[str] = []
-    for m in middle:
-        content = _text_of(m)
-        if m.get("role") == "assistant":
-            mt = _ACTION_RE.search(content)
-            ma = _ARGS_RE.search(content)
-            if not (mt and ma):
+    try:
+        for m in middle:
+            if not isinstance(m, dict):
                 continue
-            try:
-                args = _json.loads(ma.group(1))
-            except ValueError:
-                continue
-            if not isinstance(args, dict):
-                continue
-            paths = [args.get("path")] + list(args.get("paths") or [])
-            paths += [e.get("path") for e in args.get("edits") or []
-                      if isinstance(e, dict)]
-            bucket = edited if mt.group(1).lower() in FILE_WRITE_TOOLS else read
-            bucket.extend(str(x) for x in paths if isinstance(x, str) and x)
-        elif m.get("role") == "user" and content.startswith("OBSERVATION:"):
-            for line in content.splitlines()[:80]:
-                if _ERR_LINE.search(line) and len(line.strip()) > 8:
-                    errors.append(line.strip()[:160])
-                    break
+            content = _text_of(m)
+            if m.get("role") == "assistant":
+                mt = _ACTION_RE.search(content)
+                ma = search_args_json(content)
+                if not (mt and ma):
+                    continue
+                args = ma.args
+                if not isinstance(args, dict):
+                    continue
+                bucket = edited if mt.group(1).lower() in FILE_WRITE_TOOLS else read
+                bucket.extend(_arg_paths(args))
+            elif m.get("role") == "user" and content.startswith("OBSERVATION:"):
+                for line in content.splitlines()[:80]:
+                    if _ERR_LINE.search(line) and len(line.strip()) > 8:
+                        errors.append(line.strip()[:160])
+                        break
+    except Exception:  # noqa: BLE001 — one odd call must not stop every condense
+        pass                                  # the facts gathered so far still go
     return (list(dict.fromkeys(edited)), list(dict.fromkeys(read)),
             list(dict.fromkeys(errors)))
+
+
+def _arg_paths(args: dict) -> list[str]:
+    """The file paths a call's args name: ``path``, ``paths`` and each
+    ``edits[].path``. A model can send ``paths`` as a bare string or a number;
+    only a list/tuple is walked (iterating a string gave single letters, and a
+    number raised TypeError)."""
+    paths = [args.get("path")]
+    many = args.get("paths")
+    if isinstance(many, (list, tuple)):
+        paths += list(many)
+    edits = args.get("edits")
+    if isinstance(edits, (list, tuple)):
+        paths += [e.get("path") for e in edits if isinstance(e, dict)]
+    return [str(x) for x in paths if isinstance(x, str) and x]
 
 
 def _carry_prior_facts(prior: str) -> tuple[list[str], list[str], list[str]]:

@@ -161,19 +161,45 @@ def _native_chain_post(role: str, ep: Endpoint, alt: Endpoint, mid: str,
     return out
 
 
+def _native_chain_blocked(exc: "BaseException | None", body_obj: dict) -> bool:
+    """Whether the native chain must not run for this failure — the same rules
+    as :func:`_model_chain_blocked` on the text path, plus a prompt too big for
+    the window (re-sent as is to the next model it fails again, after another
+    full prefill; the caller has to make it smaller instead)."""
+    if not _model_chain_enabled():
+        return True
+    if exc is not None:
+        try:
+            from aiforge_core.llm import model_outage
+            links = model_outage.chain(exc)
+            if any(_pkg().shipped_timeout(e) for e in links):
+                return True        # the prompt reached a model: never re-issue
+            if model_outage.is_context_overflow(exc):
+                return True
+        except Exception:  # noqa: BLE001 — unsure: keep the old behaviour
+            pass
+    msgs = body_obj.get("messages") if isinstance(body_obj, dict) else None
+    return _has_non_text_content([m for m in (msgs or []) if isinstance(m, dict)])
+
+
 def _native_model_chain(role: str, ep: Endpoint, payload: bytes,
-                        timeout_s: int, *, meter: list) -> "dict | None":
+                        timeout_s: int, *, meter: list,
+                        exc: "BaseException | None" = None) -> "dict | None":
     """The model chain for the NATIVE tool-calling path.
 
     Same rule as the text path — one attempt per configured model, own key and
     own TLS for a row that names its own host — but it rewrites the model id
-    inside the already-built JSON body rather than rebuilding it.
+    inside the already-built JSON body rather than rebuilding it. ``exc`` is
+    the primary's failure: a shipped read timeout, a context overflow or an
+    image request does not fall through (see :func:`_native_chain_blocked`).
     """
     if not _model_chain_enabled():
         return None
     try:
         body_obj = json.loads(payload.decode())
     except Exception:  # noqa: BLE001
+        return None
+    if _native_chain_blocked(exc, body_obj):
         return None
     for row in _chain_rows(ep):
         alt = _chain_endpoint(row, ep)

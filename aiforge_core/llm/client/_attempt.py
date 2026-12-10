@@ -12,6 +12,7 @@ from ._errors import (
 )
 from ._helpers import _int_env
 from ._http import shipped_timeout as _shipped_timeout
+from ._http_stream import ReasoningOverCap
 from ._text import (
     _append_no_think,
     _extract_text,
@@ -137,12 +138,40 @@ def _note_transport_failure(shipped: "dict | None", exc: Exception) -> None:
     if _shipped_timeout(exc):
         shipped["timeout"] = True
     shipped["exc"] = exc
+    # The FIRST failure that was a model outage is kept apart: a later
+    # candidate failing for its own reason (a chain model's 401 / 404) must not
+    # turn "the primary is down — wait for it" into a configuration error.
+    if shipped.get("outage") is None:
+        try:
+            from aiforge_core.llm import model_outage
+            if model_outage.is_outage(exc):
+                shipped["outage"] = exc
+        except Exception:  # noqa: BLE001 — classification never breaks a call
+            pass
 
 
 def _post_fast_aware(ep, payload_fn, timeout_s, role, source, meter,
                      fast_role):
     """One post. When the server refuses the fast-role reasoning field, it is
-    remembered and the same request goes once more without it."""
+    remembered and the same request goes once more without it.
+
+    A Low/Medium thinking model whose streamed reasoning runs past its cap
+    (a server that ignores ``reasoning_effort``) is asked once more with
+    reasoning off — the same rescue the native path makes (client._native_post).
+    """
+    try:
+        return _post_fast_aware_once(ep, payload_fn, timeout_s, role, source,
+                                     meter)
+    except ReasoningOverCap:
+        _pkg()._log.info("reasoning over the Low/Medium cap for %s — asking "
+                         "again with thinking off", getattr(ep, "model", ""))
+    from aiforge_core.llm import reasoning as _reasoning
+    with _reasoning.forced_off():
+        return _post_fast_aware_once(ep, payload_fn, timeout_s, role, source,
+                                     meter)
+
+
+def _post_fast_aware_once(ep, payload_fn, timeout_s, role, source, meter):
     payload = payload_fn()
     try:
         return _pkg()._post_with_retry(ep, payload, timeout_s, role=role,
@@ -188,6 +217,11 @@ def _try_post(ep: Endpoint, messages: list[dict],
         except _LLMCancelled:
             raise
         except OSError as _texc:
+            _note_transport_failure(shipped, _texc)
+            return None
+        except ReasoningOverCap as _texc:
+            # Over the cap even with thinking off: this attempt failed; the
+            # next provider gets the request rather than complete() crashing.
             _note_transport_failure(shipped, _texc)
             return None
         except ValueError as _texc:

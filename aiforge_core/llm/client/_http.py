@@ -408,12 +408,23 @@ def _post_cancellable(ep: Endpoint, payload: bytes, timeout_s: int,
             return _post_cancellable_once(ep, _streaming_payload(payload),
                                           timeout_s, cancel, sent, sink)
         except urllib.error.HTTPError as exc:
-            if exc.code != 400:
+            if not _stream_refused(exc):
                 raise
             _NO_STREAM.add(ep.base_url)
             _log.info("llm stream refused (400) by %s — unstreamed from now on",
                       ep.base_url)
     return _post_cancellable_once(ep, payload, timeout_s, cancel, sent, None)
+
+
+def _stream_refused(exc: "urllib.error.HTTPError") -> bool:
+    """A 400 that names the stream request itself. Any other 400 (context too
+    long, bad tool schema, unknown parameter) says nothing about streaming —
+    turning streams off for that server forever and re-sending unstreamed
+    would hide the real error and lose live output for every later call."""
+    if exc.code != 400:
+        return False
+    from ._errors import http_err_body
+    return "stream" in http_err_body(exc).lower()
 
 
 def _post_cancellable_once(ep: Endpoint, payload: bytes, timeout_s: int,

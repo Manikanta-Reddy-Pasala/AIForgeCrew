@@ -11,8 +11,8 @@ Verdicts (:func:`classify`):
   * connect refused / reset / aborted, host or network unreachable, DNS
     failure, connect timeout, the endpoint breaker being open
     ("LLM endpoint unreachable");
-  * a stalled stream (:class:`LLMStreamStalled`) — the call was cut, nothing
-    is still generating;
+  * a stalled stream (:class:`LLMStreamStalled`) or one the server cut off
+    mid-answer — the call was cut, nothing is still generating;
   * an unshipped timeout (the request never reached the model);
   * HTTP 408, 502, 503, 504;
   * HTTP 429 that is a minute-scale rate limit (not a quota);
@@ -109,6 +109,10 @@ _DOWN_PHRASES = (
     "service unavailable", "serviceunavailable", "bad gateway",
     "gateway timeout", "temporarily unavailable", "overloaded",
     "endpoint unreachable",
+    # The client's own words for a stream the server stopped mid-answer
+    # (client/_http_stream): the connection is gone, so nothing is still
+    # generating — like a stalled stream, safe to send again once it answers.
+    "model stream ended before", "model stream was cut off",
 )
 #: litellm exception class names with a clear meaning. NOT
 #: ``APIConnectionError``: litellm also raises it for failures after the

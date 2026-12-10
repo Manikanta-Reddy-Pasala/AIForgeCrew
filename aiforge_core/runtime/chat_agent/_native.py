@@ -814,6 +814,11 @@ def make_native_complete_fn(mode: str = "act", builder: str = "",
             from aiforge_core.llm import model_outage
             if model_outage.stall_budget_spent(exc):
                 raise           # the turn waited out its budget: no fallback
+            if model_outage.is_context_overflow(exc):
+                # The prompt does not fit the window. A repair re-send or the
+                # text protocol would send the same (or a bigger) prompt again;
+                # the turn loop shrinks the conversation instead.
+                raise
             if _native_error_is_permanent(exc, model):
                 degraded[0] = True
                 return client.complete(role, convo)
