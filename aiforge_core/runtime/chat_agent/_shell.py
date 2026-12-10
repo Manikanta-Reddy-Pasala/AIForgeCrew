@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -61,6 +62,48 @@ from ._spool import Spool, live_output_env
 # for why a match alone is not yet a tool call.
 _ACTION_RE = re.compile(r"ACTION:\s*([a-z_]\w*)", re.IGNORECASE | re.ASCII)
 _ARGS_RE = re.compile(r"ARGS_JSON:\s*(\{.*\})", re.IGNORECASE | re.DOTALL)
+_ARGS_HEAD_RE = re.compile(r"ARGS_JSON:\s*(?=\{)", re.IGNORECASE)
+_ARGS_DECODER = json.JSONDecoder()
+
+
+class ArgsMatch:
+    """Where a step's ``ARGS_JSON`` object sits in its text — shaped like the
+    regex match it replaces (``group(1)``, ``start(1)``, ``end(1)``) — plus
+    the decoded ``args``."""
+
+    __slots__ = ("args", "_start", "_end", "_text")
+
+    def __init__(self, text: str, start: int, end: int, args) -> None:
+        self._text, self._start, self._end, self.args = text, start, end, args
+
+    def group(self, _n: int = 1) -> str:
+        return self._text[self._start:self._end]
+
+    def start(self, _n: int = 1) -> int:
+        return self._start
+
+    def end(self, _n: int = 1) -> int:
+        return self._end
+
+
+def search_args_json(text: str) -> "ArgsMatch | None":
+    """The JSON object after the first ``ARGS_JSON:`` marker, or None.
+
+    The object ends where its JSON ends (``raw_decode``), not at the LAST
+    ``}`` in the text: a greedy ``\\{.*\\}`` swallowed any THOUGHT prose after
+    the args that mentioned a brace (code the model talked about), the JSON
+    no longer parsed, and the call was skipped."""
+    text = text if isinstance(text, str) else ""
+    head = _ARGS_HEAD_RE.search(text)
+    if not head:
+        return None
+    try:
+        args, end = _ARGS_DECODER.raw_decode(text, head.end())
+    except ValueError:
+        return None
+    return ArgsMatch(text, head.end(), end, args)
+
+
 _FINAL_RE = re.compile(r"FINAL:\s*(.*)", re.IGNORECASE | re.DOTALL)
 _ASK_RE = re.compile(r"ASK:\s*(.*)", re.IGNORECASE | re.DOTALL)
 # Everything after ``THOUGHT:`` up to the next ``\nMARKER:`` line, or the end.

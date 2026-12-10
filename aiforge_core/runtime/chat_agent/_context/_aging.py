@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import os
 
-from .._shell import _ACTION_RE, _ARGS_RE
+from .._shell import _ACTION_RE, search_args_json
 
 #: Output of these is re-readable from disk or the web, so ageing loses nothing.
 _AGEABLE = frozenset({"file_read", "read_files", "read_lines", "grep", "find",
@@ -63,7 +63,7 @@ def _read_sig(prev: dict) -> "str | None":
     import json
     text = str(prev.get("content") or "")
     mt = _ACTION_RE.search(text)
-    ma = _ARGS_RE.search(text)
+    ma = search_args_json(text)
     if not mt:
         return None
     try:
@@ -203,7 +203,7 @@ def _age_spent_args(convo: list, stop: int, dry: bool) -> int:
         mt = _ACTION_RE.search(text)
         if not mt or mt.group(1).lower() not in _SPENT_ARGS:
             continue
-        ma = _ARGS_RE.search(text)
+        ma = search_args_json(text)
         if not ma:
             continue
         try:
@@ -248,7 +248,7 @@ def trim_superseded_writes(convo: list, path: str, cwd: str = "") -> int:
         mt = _ACTION_RE.search(text)
         if not mt or mt.group(1).lower() != "file_write":
             continue
-        ma = _ARGS_RE.search(text)
+        ma = search_args_json(text)
         if not ma:
             continue
         try:
