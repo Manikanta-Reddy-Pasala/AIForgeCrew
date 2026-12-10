@@ -21,11 +21,11 @@ running invocation never observes it; a contents-mutation probe does).
 
 Session identity: pipeline construction (``build_pipeline``) takes no
 session_id — it's a plain graph, reused for tickets and chat alike. The
-chat session_id is threaded in via ``AIFORGE_CURRENT_SESSION`` (the same env
-var ``chat_pipeline._drive`` already sets for the Doer's ``subtask_update``
-tool), read fresh on every model call so it always reflects whichever team
-run currently holds the process-wide team-run lock (only one runs at a time
-— see ``chat_pipeline._RUN_LOCK``).
+chat session_id is the one bound to the running context
+(``request_context.context_session_id``; ``chat_pipeline._drive`` binds it
+before the graph starts), read fresh on every model call. The process-wide
+``AIFORGE_CURRENT_SESSION`` env var is only a fallback: a simple-mode turn of
+another chat rewrites it at any time.
 """
 from __future__ import annotations
 
@@ -36,7 +36,18 @@ log = logging.getLogger("aiforge.chat_steer_callback")
 
 
 def _current_session_id() -> int | None:
-    raw = os.environ.get("AIFORGE_CURRENT_SESSION")
+    """The chat this model call works for: the session bound to THIS context
+    (the team driver binds it before the graph runs, and every task and
+    ``to_thread`` hop of that run inherits it). The process-wide env var is
+    only a last resort: any other chat starting a turn overwrites it, and a
+    team run read that way drained ANOTHER chat's messages."""
+    raw = None
+    try:
+        from aiforge_core.runtime import request_context
+        raw = request_context.context_session_id()
+    except Exception:  # noqa: BLE001
+        raw = None
+    raw = raw or os.environ.get("AIFORGE_CURRENT_SESSION")
     if not raw:
         return None
     try:

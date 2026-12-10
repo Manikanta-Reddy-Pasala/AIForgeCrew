@@ -214,7 +214,7 @@ def test_a_message_that_arrived_too_late_is_said_so(monkeypatch):
     # it starts the next turn on its own (runtime/chat_late_steers)
     assert steps == [chat_steer.reply_event(["one more thing"],
                                             chat_steer.LATE_AUTOSENT)]
-    assert chat_late_steers._KEPT.pop(sid) == ["one more thing"]
+    assert chat_late_steers._KEPT.pop(sid)["texts"] == ["one more thing"]
     chat_interject.clear(sid)
 
 

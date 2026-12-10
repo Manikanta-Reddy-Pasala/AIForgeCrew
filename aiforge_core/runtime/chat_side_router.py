@@ -11,7 +11,9 @@ So one short model call reads the message against what the run is doing and
 answers SEPARATE or RELATED. Only a clear SEPARATE starts a side task (its own
 agent, in parallel, its answer posted back to the chat). RELATED, an unclear
 answer, a slow or failed call, a short message — all stay with the run, as
-before: a correction sent away is worse than an extra item on the run.
+before: a correction sent away is worse than an extra item on the run. With
+a single model slot the call is not made at all (it would wait behind the
+run, and so would the side task).
 
 ``AIFORGE_CHAT_AUTO_SIDE=0`` turns it off (only an explicit cue or the
 "side task" action make a side task then).
@@ -93,9 +95,22 @@ def quick_related(text: str) -> bool:
     return len(t.split()) < _MIN_WORDS or bool(_POINTS_AT_RUN.search(t))
 
 
+def _parallel_ok(role: str) -> bool:
+    """The model server can take this call beside the running turn's. With
+    one slot it would queue behind the run (up to the timeout, for nothing:
+    a side task would wait for the run too), so the message stays with it."""
+    try:
+        from aiforge_core.llm import slots
+        return slots.parallel_ok(role, slots.CHAT_ROLE)
+    except Exception:  # noqa: BLE001 — unknown: no model call
+        return False
+
+
 def is_separate(session_id, text: str, role: str = "chat") -> bool:
     """True only when the model clearly says the message is a separate task."""
     if not enabled() or session_id is None or quick_related(text):
+        return False
+    if not _parallel_ok(role):
         return False
     work = running_work(session_id)
     if not work:

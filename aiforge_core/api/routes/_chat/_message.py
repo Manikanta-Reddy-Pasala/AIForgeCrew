@@ -235,7 +235,7 @@ def _message_turn_locked(session_id: int, body: _SessionMsgBody,
         _spawn(lambda: _gen_title(prompt, session_id), name="gen-title")
 
     from aiforge_core.runtime import chat_cancel
-    chat_cancel.start(session_id)
+    _cancel_token = chat_cancel.start(session_id)
     # Steering is accepted in every mode: simple/plan drain mid-run steers in the
     # ReAct loop; parallel folds them into SPEC.md (stream_parallel_team) to guide
     # the remaining subtasks + reconcile. (Sequential team clears them at end.)
@@ -266,6 +266,11 @@ def _message_turn_locked(session_id: int, body: _SessionMsgBody,
     # used internally, now applied to every mode. (chat_runs imported above for
     # the is_running concurrency guard.)
     run = chat_runs.start(session_id)
+    # This run's own cancel token (a kill-all and a new turn replace the one
+    # held by session id) and how it was asked for (a message typed as it ends
+    # starts its turn the same way: runtime/chat_late_steers).
+    run.cancel_token = _cancel_token
+    run.turn_opts = _turn_opts(body)
     import types as _types
     pc = _types.SimpleNamespace(
         _cmd_help_text=_cmd_help_text, body=body, history=history, cwd=cwd,
@@ -352,7 +357,15 @@ def chat_session_stop(session_id: int) -> dict:
         handoff_store.on_stop(session_id)     # Stop refreshes the saved handoff
     except Exception:  # noqa: BLE001
         pass
-    return {"stopped": bool(active or bg_n), "session_id": session_id}
+    side_n = 0
+    try:
+        # The side tasks the router split off this chat's messages are part
+        # of what the user is stopping.
+        from ._side_tasks import stop_auto
+        side_n = stop_auto(session_id)
+    except Exception:  # noqa: BLE001
+        side_n = 0
+    return {"stopped": bool(active or bg_n or side_n), "session_id": session_id}
 
 
 @router.get("/api/chat/sessions/{session_id}/handoff",
@@ -625,13 +638,32 @@ def _register_wake() -> None:
 _register_wake()
 
 
-def _start_late_turn(session_id: int, text: str, mode: str) -> None:
+def _start_late_turn(session_id: int, text: str, opts) -> None:
     """A message typed while the last run was ending (runtime/chat_late_steers):
-    it starts the next turn exactly as if it had been sent then, with the
-    chat's Keep going setting."""
+    it starts the next turn exactly as if it had been sent then — the mode and
+    options of the run it was typed in, the chat's Keep going setting."""
     from aiforge_core.runtime import chat_keep_going
-    body = _SessionMsgBody(content=text, mode=mode, persist=chat_keep_going.on(session_id))
+    opts = opts if isinstance(opts, dict) else {"mode": opts}
+    mode = opts.get("mode") if opts.get("mode") in ("simple", "plan", "team") else "simple"
+    extra = {k: opts[k] for k in _LATE_OPTS if opts.get(k) is not None}
+    body = _SessionMsgBody(content=text, mode=mode,
+                           persist=chat_keep_going.on(session_id), **extra)
     _message_turn(session_id, body)
+
+
+#: Options of a run that a message typed as it ended carries into its turn.
+_LATE_OPTS = ("role", "review_edits", "quick", "single_agent", "context")
+
+
+def _turn_opts(body) -> dict:
+    """The mode the user chose (not a plan auto-upgrade for one message) and
+    the options a late message's turn repeats."""
+    opts = {"mode": body.mode if body.mode in ("simple", "plan", "team") else "simple"}
+    for k in _LATE_OPTS:
+        v = getattr(body, k, None)
+        if v not in (None, False, ""):
+            opts[k] = v
+    return opts
 
 
 def _register_late() -> None:

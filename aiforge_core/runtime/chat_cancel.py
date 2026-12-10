@@ -51,9 +51,26 @@ class _Token:
 _LOCK = threading.Lock()
 _RUNS: dict[int, _Token] = {}
 
+# The token of the run THIS context works for, with its session id. After a
+# kill-all and a new turn of the same chat, the registry holds the new run's
+# token: a killed run still winding down read that one by session id — saw
+# "not cancelled" and carried on. Its own context reads its own token instead.
+_bound: contextvars.ContextVar["tuple[int, _Token] | None"] = contextvars.ContextVar(
+    "chat_cancel_token", default=None)
+
+
+def bind(session_id: int | None, token: "_Token | None") -> None:
+    """Make ``token`` the one :func:`get` returns for ``session_id`` in this
+    context (the run's own thread). ``None`` unbinds."""
+    if session_id is None or token is None:
+        _bound.set(None)
+    else:
+        _bound.set((session_id, token))
+
 
 def start(session_id: int) -> _Token:
-    """Begin a cancellable run for ``session_id`` (replaces any prior)."""
+    """Begin a cancellable run for ``session_id`` (replaces any prior). The
+    run's own thread then binds the returned token (:func:`bind`)."""
     with _LOCK:
         tok = _Token()
         _RUNS[session_id] = tok
@@ -61,6 +78,9 @@ def start(session_id: int) -> _Token:
 
 
 def get(session_id: int) -> _Token | None:
+    bound = _bound.get()
+    if bound is not None and bound[0] == session_id:
+        return bound[1]
     with _LOCK:
         return _RUNS.get(session_id)
 

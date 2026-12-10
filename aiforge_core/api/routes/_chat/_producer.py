@@ -539,9 +539,14 @@ def _wait_for_slot(pc) -> bool:
         if chat_cancel.is_cancelled(pc.session_id):
             pc.run.publish({"type": "error", "text": "stopped by user"})
             pc.run.publish({"type": "done"})
-            chat_cancel.finish(pc.session_id)
-            chat_interject.clear(pc.session_id)
-            chat_approve.finish(pc.session_id)
+            from aiforge_core.runtime import chat_runs
+            if chat_runs.get(pc.session_id) in (None, pc.run):
+                chat_cancel.finish(pc.session_id)
+                chat_interject.clear(pc.session_id)
+                chat_approve.finish(pc.session_id)
+            else:       # a kill-all, then a new turn: its gates are not ours
+                chat_cancel.finish_if_owner(pc.session_id,
+                                            getattr(pc.run, "cancel_token", None))
             pc.run.finish()
             return False
     return True
@@ -609,6 +614,11 @@ def _produce(pc):
     from aiforge_core.runtime import parallel_subtasks as _psub
     # The watchdog reads this: a run whose worker is gone is not running.
     pc.run.worker = _threading.current_thread()
+    # Every Stop check of this run (here and in the agent loop on this
+    # thread) reads THIS run's token: after a kill-all and a new turn of the
+    # chat, the token held by session id is the new run's, never cancelled.
+    from aiforge_core.runtime import chat_cancel as _chat_cancel
+    _chat_cancel.bind(pc.session_id, getattr(pc.run, "cancel_token", None))
     pc.run.phase = "waiting for a free slot"
     try:
         got_slot = _wait_for_slot(pc)
