@@ -50,7 +50,8 @@ def _b():
 def _capture(name: str) -> str | None:
     """The pane's text, or None when the session is gone."""
     proc = subprocess.run(
-        ["tmux", "capture-pane", "-p", "-t", name, "-S", "-10000"],
+        ["tmux", "capture-pane", "-p", "-t", name, "-S",
+         f"-{_b()._PANE_HISTORY}"],
         capture_output=True)
     if getattr(proc, "returncode", 0) not in (0, None):
         return None
@@ -84,8 +85,12 @@ def _foreground_pgid(name: str) -> int | None:
 class PaneRun:
     """A command typed into a pane, shaped like a ``Popen`` for cmd_jobs."""
 
-    def __init__(self, name: str, command: str, n0: int) -> None:
+    def __init__(self, name: str, command: str, n0: int,
+                 typed: str | None = None) -> None:
         self.name, self.command = name, command
+        # What was typed (a multi-line command goes in as one group): the
+        # pane echoes this, not ``command``.
+        self.typed = command if typed is None else typed
         self.n0 = n0                 # prompts on screen before the command
         self._count0 = n0
         self.returncode: int | None = None
@@ -136,7 +141,7 @@ class PaneRun:
         text = pane[start:closing.start()] if finished else pane[start:]
         text = text.strip("\n")
         if self.n0 >= 1:
-            stripped = _b()._strip_echoed_command(text, self.command)
+            stripped = _b()._strip_echoed_command(text, self.typed)
             if stripped == text and self._echo_pending(text):
                 stripped = ""        # only part of the echo so far
             text = stripped
@@ -151,7 +156,7 @@ class PaneRun:
 
     def _echo_pending(self, text: str) -> bool:
         """The pty has not finished echoing the command yet."""
-        target = "".join(self.command.split())
+        target = "".join(self.typed.split())
         got = "".join(text.split())
         return bool(target) and target.startswith(got)
 
@@ -327,9 +332,9 @@ def run(name: str, command: str, run_id: str, wall_s: float) -> dict[str, Any]:
     b = _b()
     subprocess.run(["tmux", "clear-history", "-t", name], capture_output=True)
     n0 = len(list(b._SENTINEL_RE.finditer(_capture(name) or "")))
-    subprocess.run(["tmux", "send-keys", "-t", name, command, "Enter"],
-                   check=True, capture_output=True)
-    pane = PaneRun(name, command, n0)
+    typed = b.typed_form(command)
+    b.send_text(name, typed)
+    pane = PaneRun(name, command, n0, typed=typed)
     handed = False
     try:
         return _watch(pane, run_id, wall_s, b)
@@ -347,35 +352,51 @@ class _HandedOff(Exception):
         self.result = result
 
 
+def _stop_pane(pane: PaneRun, run_id: str, result_of) -> dict[str, Any]:
+    """Ctrl-C the command; kill its group if it ignores that. A pane still
+    not back at its prompt after that stays held as a job (``busy``), so the
+    next ``bash`` is never typed into a program that is still running.
+    ``result_of(output)`` builds the result from what the pane showed."""
+    pane.interrupt()
+    try:
+        pane.wait(2)
+    except subprocess.TimeoutExpired:
+        pane.kill()
+    res = result_of(_b().clip(pane.body)[0])
+    if pane.poll() is None:
+        job = _adopt(pane, run_id)
+        res["busy"] = job.key
+        res["hint"] = (f"the command did not stop: the shell stays busy as "
+                       f"job {job.key} (command_wait / command_kill it), or "
+                       "pass restart=True for a fresh shell")
+        raise _HandedOff(res)
+    return res
+
+
 def _watch(pane: PaneRun, run_id: str, wall_s: float, b) -> dict[str, Any]:
     checkin = cmd_jobs.checkin_s()
     now = time.monotonic()
     checkin_at = now + checkin if checkin > 0 else None
     deadline = now + wall_s if wall_s > 0 else None
     scanned = 0
-    cap = b._STDOUT_CAP_BYTES
     while True:
         hit = _stop_or_steer()
+        if hit == "steer":
+            from aiforge_core.runtime.run_interrupt import steered
+            return _stop_pane(pane, run_id, lambda out: steered(
+                command=pane.command, stdout=out))
         if hit:
-            pane.interrupt()
-            if hit == "steer":
-                from aiforge_core.runtime.run_interrupt import steered
-                return steered(command=pane.command, stdout=pane.body[:cap])
-            return b._err_result(pane.command, "stopped by user",
-                                 stopped=True, stdout=pane.body[:cap])
+            return _stop_pane(pane, run_id, lambda out: b._err_result(
+                pane.command, "stopped by user", stopped=True, stdout=out))
         pane.refresh()
         if pane.done:
             rc = pane.returncode
+            out, cut = b.clip(pane.body)
             return {"ok": rc == 0, "returncode": rc, "command": pane.command,
-                    "stdout": pane.body[:cap], "truncated": len(pane.body) > cap}
+                    "stdout": out, "truncated": cut}
         if deadline is not None and time.monotonic() > deadline:
-            pane.interrupt()
-            try:
-                pane.wait(2)
-            except subprocess.TimeoutExpired:
-                pass
-            return b._err_result(pane.command, "timeout",
-                                 stdout=pane.body[:cap], truncated=True)
+            return _stop_pane(pane, run_id, lambda out: b._err_result(
+                pane.command, "timeout", stdout=out, truncated=True))
         why = None
         if len(pane.body) != scanned:
             new = pane.body[scanned:] if len(pane.body) > scanned else pane.body

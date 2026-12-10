@@ -13,14 +13,14 @@ Lifecycle (tmux path):
   finish callback).
 * ``restart=True`` kills + recreates the session.
 
-Output capped at 8 KB per call. A long command is checked on, not waited
-out (:mod:`._tmux_job`); trailing ``&`` backgrounds the job and returns
-immediately.
+Output capped at 8 KB per call: its head and its tail (a build prints its
+error last), with a marker for what was cut. A long command is checked on,
+not waited out (:mod:`._tmux_job`); trailing ``&`` backgrounds the job and
+returns immediately.
 """
 from __future__ import annotations
 
 import contextvars
-import os
 import re
 import shutil
 import subprocess
@@ -32,22 +32,33 @@ from aiforge_core.runtime.sandbox import root
 from ._trace import emit
 
 _STDOUT_CAP_BYTES = 8000
+_HEAD_BYTES = 2000            # of the cap, the start; the rest is the end
 _POLL_INTERVAL_S = 0.1
-# Bound the post-exit communicate() drain: a daemon grandchild (`npm run dev &`,
-# a spawned server) can inherit the stdout pipe and keep communicate() blocked
-# FOREVER even after the main process exits. On timeout we kill the group and
-# drain, returning what was captured. Env-tunable.
-try:
-    _COMMUNICATE_TIMEOUT_S = int(os.environ.get("AIFORGE_COMMUNICATE_TIMEOUT_S", "10"))
-except ValueError:
-    _COMMUNICATE_TIMEOUT_S = 10
+#: Lines a pane keeps and a capture reads back (tmux's default is 2000).
+_PANE_HISTORY = 10000
+
+
+def clip(text: str, cap: int = _STDOUT_CAP_BYTES) -> tuple[str, bool]:
+    """``(text cut to about cap chars, was_cut)``. A cut keeps the head AND
+    the tail: a failing build prints its error last, and a head-only cut
+    handed the agent pages of progress and none of the failure."""
+    text = text or ""
+    if len(text) <= cap:
+        return text, False
+    head = min(_HEAD_BYTES, cap // 4)
+    tail = max(0, cap - head - 48)          # 48: room for the marker
+    mark = f"\n… [{len(text) - head - tail} chars omitted] …\n"
+    return text[:head] + mark + (text[-tail:] if tail else ""), True
+
 # Per-boot random nonce in the prompt sentinel so a command whose OUTPUT happens
 # to contain "__AIFORGE_PROMPT_N__" can't be mis-parsed as a shell prompt
 # (wrong returncode / truncated stdout). The nonce is unpredictable, so program
 # output can't accidentally forge it.
 import secrets as _secrets
 _NONCE = _secrets.token_hex(4)
-_PROMPT_PS1 = rf"PS1='__AIFORGE_PROMPT_{_NONCE}_$?__\n'"
+# PS2 is empty: a multi-line command is typed as one ``{ …\n}`` group, and
+# its continuation lines then echo exactly as typed.
+_PROMPT_PS1 = rf"PS1='__AIFORGE_PROMPT_{_NONCE}_$?__\n' PS2=''"
 _SENTINEL_RE = re.compile(rf"__AIFORGE_PROMPT_{_NONCE}_(\d+)__")
 
 _active_sessions: dict[str, str] = {}
@@ -97,10 +108,58 @@ def _session_exists(name: str) -> bool:
 
 def _capture(name: str) -> str:
     proc = subprocess.run(
-        ["tmux", "capture-pane", "-p", "-t", name, "-S", "-10000"],
+        ["tmux", "capture-pane", "-p", "-t", name, "-S", f"-{_PANE_HISTORY}"],
         capture_output=True,
     )
     return proc.stdout.decode("utf-8", "replace")
+
+
+def send_text(name: str, text: str) -> None:
+    """Type ``text`` into pane ``name`` literally, then press Enter.
+
+    ``-l``: a command that is also a key name ("Enter", "C-c") is typed, not
+    pressed. tmux still reads an argument ENDING in ``;`` as its own command
+    separator (``echo a;`` lost the ``;``, ``find … \\;`` the backslash) and
+    keeps that last ``;`` only when escaped — so it is escaped."""
+    if text.endswith(";"):
+        text = text[:-1] + "\\;"
+    subprocess.run(["tmux", "send-keys", "-l", "-t", name, "--", text],
+                   check=True, capture_output=True)
+    subprocess.run(["tmux", "send-keys", "-t", name, "Enter"],
+                   check=True, capture_output=True)
+
+
+def typed_form(command: str) -> str:
+    """What is typed for ``command``. Each line of a multi-line command got
+    its own prompt, and the run was read as over only at the first — so the
+    pane looked busy forever. It is typed as one ``{ …\\n}`` group instead:
+    one prompt, after all of it, with the last command's exit code (as
+    running the lines in turn gives)."""
+    cmd = command.rstrip("\r\n")
+    if "\n" not in cmd:
+        return cmd
+    return "{ " + cmd + "\n}"
+
+
+def _deepen_history(name: str) -> None:
+    """Give the pane ``_PANE_HISTORY`` lines of scrollback. A pane's history
+    size is fixed when the pane is made, so the session's one window is
+    replaced by one made after the option is set. Best-effort: the default
+    history still works, it only holds less."""
+    try:
+        win = subprocess.run(
+            ["tmux", "display-message", "-p", "-t", name, "#{window_id}"],
+            capture_output=True)
+        wid = (win.stdout or b"").decode("utf-8", "replace").strip()
+        if not wid.startswith("@"):
+            return
+        subprocess.run(["tmux", "set-option", "-t", name, "history-limit",
+                        str(_PANE_HISTORY)], capture_output=True)
+        subprocess.run(["tmux", "new-window", "-k", "-t", wid, "-c",
+                        str(root()), "bash", "--noprofile", "--norc"],
+                       capture_output=True)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _create_session(run_id: str) -> str:
@@ -114,14 +173,9 @@ def _create_session(run_id: str) -> str:
         ],
         check=True, capture_output=True,
     )
-    subprocess.run(
-        ["tmux", "send-keys", "-t", name, _PROMPT_PS1, "Enter"],
-        check=True, capture_output=True,
-    )
-    subprocess.run(
-        ["tmux", "send-keys", "-t", name, "clear", "Enter"],
-        check=True, capture_output=True,
-    )
+    _deepen_history(name)
+    send_text(name, _PROMPT_PS1)
+    send_text(name, "clear")
     # Give the shell time to print the first prompt sentinel.
     time.sleep(0.3)
     _drain_until_prompt(name, timeout=5, expect_initial_only=True)
@@ -201,92 +255,36 @@ def _strip_echoed_command(body: str, command: str) -> str:
     return body                    # ran out of lines mid-echo: keep as-is
 
 
-def _kill_group_and_reap(proc) -> tuple[bytes, bytes]:
-    """SIGKILL the process group and drain it, so we don't leak pipe FDs or
-    leave a zombie accumulating across a long Doer run."""
-    from aiforge_core.runtime import proc_signals
-    proc_signals.kill_group(proc_signals.group_of(proc))
-    try:
-        return proc.communicate(timeout=5)
-    except Exception:  # noqa: BLE001
-        return b"", b""
-
-
 def _completed_result(command: str, returncode, out_b, err_b) -> dict[str, Any]:
-    out_s = (out_b or b"").decode("utf-8", "replace")
-    err_s = (err_b or b"").decode("utf-8", "replace")
+    out_s, out_cut = clip((out_b or b"").decode("utf-8", "replace"))
+    err_s, err_cut = clip((err_b or b"").decode("utf-8", "replace"))
     return {"ok": returncode == 0, "command": command, "returncode": returncode,
-            "stdout": out_s[:_STDOUT_CAP_BYTES],
-            "stderr": err_s[:_STDOUT_CAP_BYTES],
-            "truncated": (len(out_s) > _STDOUT_CAP_BYTES
-                          or len(err_s) > _STDOUT_CAP_BYTES)}
+            "stdout": out_s, "stderr": err_s, "truncated": out_cut or err_cut}
 
 
-def _drain_bounded(proc) -> tuple[bytes, bytes]:
-    """The main process exited — but a daemon grandchild can still hold the
-    stdout pipe, blocking communicate() forever. Bound it; on hang, kill the
-    group and drain, keeping what we captured."""
-    try:
-        return proc.communicate(timeout=_COMMUNICATE_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        return _kill_group_and_reap(proc)
-
-
-def _run_cancellable(command: str, timeout: int, sid, chat_cancel) -> dict[str, Any]:
-    """New process group so the chat Stop button can kill the whole tree
-    mid-build (team-mode Doer runs here on tmux-less hosts). The pgid is
-    registered from the PARENT right after spawn."""
-    import time as _t
-    proc = subprocess.Popen(
-        command, shell=True, cwd=root(), stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, start_new_session=True)
-    try:
-        chat_cancel.track_pgid(sid, os.getpgid(proc.pid))
-    except Exception:  # noqa: BLE001
-        pass
-    from aiforge_core.runtime.run_interrupt import attention as _why
-    from aiforge_core.runtime.run_interrupt import steered as _steered
-    deadline = _t.monotonic() + timeout
-    while proc.poll() is None:
-        hit = _why(sid, only_replace=True)
-        if hit == "stop" or chat_cancel.is_cancelled(sid):
-            _kill_group_and_reap(proc)
-            return _err_result(command, "stopped by user", stopped=True)
-        if hit == "steer":
-            _kill_group_and_reap(proc)
-            return _steered(command=command)
-        if _t.monotonic() > deadline:
-            _kill_group_and_reap(proc)
-            return _err_result(command, "timeout", truncated=True)
-        _t.sleep(0.2)
-    out_b, err_b = _drain_bounded(proc)
-    # The return shape matches the non-cancellable path — callers/tests rely on
-    # ``truncated``.
-    return _completed_result(command, proc.returncode, out_b, err_b)
+def _run_cancellable(command: str, timeout: int, *_legacy) -> dict[str, Any]:
+    """``command`` under a wall clock of ``timeout`` s in its own process group,
+    so Stop kills the whole tree (the chat session is read by
+    :func:`_run_checked`). Output goes to spool files, not pipes: a pipe
+    nobody read filled at 64 KB and the build blocked until killed, and a
+    grandchild holding the pipe kept the drain waiting after a timeout."""
+    return _run_checked(command, float(timeout), handoff=False)
 
 
 def _run_plain(command: str, timeout: int) -> dict[str, Any]:
-    try:
-        proc = subprocess.run(command, shell=True, cwd=root(),
-                              capture_output=True, timeout=timeout)
-    except subprocess.TimeoutExpired as exc:
-        return {"ok": False, "error": "timeout", "command": command,
-                "stdout": (exc.stdout or b"").decode("utf-8", "replace")[
-                    :_STDOUT_CAP_BYTES],
-                "stderr": (exc.stderr or b"").decode("utf-8", "replace")[
-                    :_STDOUT_CAP_BYTES],
-                "truncated": True}
-    return _completed_result(command, proc.returncode, proc.stdout, proc.stderr)
+    """Outside a chat run: the same spooled, group-killed run."""
+    return _run_checked(command, float(timeout), handoff=False)
 
 
 def _run_checked(command: str, wall_s: float, *, argv=None,
-                 spawned=None) -> dict[str, Any]:
+                 spawned=None, handoff: bool = True) -> dict[str, Any]:
     """No wall clock unless one was asked for: checked on like run_shell —
     still running at the check-in (or printing an error / a prompt) it comes
     back as a job for command_wait / command_output / command_kill; killed
     only when it looks hung (no output, no CPU for AIFORGE_CMD_IDLE_S).
     ``argv`` runs instead of ``command`` itself (the docker sandbox's
-    ``docker exec``); ``spawned(pgid)`` is told the new process group first."""
+    ``docker exec``); ``spawned(pgid)`` is told the new process group first.
+    ``handoff=False`` waits it out instead (an explicit ``timeout``)."""
     from aiforge_core.runtime import chat_cancel, cmd_jobs
     from aiforge_core.runtime.cmd_idle import idle_limit_s
     from aiforge_core.runtime.doer_tools._shell_run import run_to_completion
@@ -308,7 +306,8 @@ def _run_checked(command: str, wall_s: float, *, argv=None,
         if sid is not None:
             chat_cancel.track_pgid(sid, pgid)
     res = run_to_completion(argv or command, root(), wall_s, idle_limit_s(),
-                            checkin_s=cmd_jobs.checkin_s(command), cmd=command,
+                            checkin_s=(cmd_jobs.checkin_s(command)
+                                       if handoff else 0.0), cmd=command,
                             on_spawn=_track, interrupt=_hit)
     if "job" in res:
         return {**res["job"], "command": command}
@@ -322,7 +321,7 @@ def _run_checked(command: str, wall_s: float, *, argv=None,
                "hung": "hung: no output and no CPU activity — the command "
                        "looks HUNG"}.get(why, why)
         return _err_result(command, msg, truncated=True,
-                           stdout=(res.get("out") or "")[:_STDOUT_CAP_BYTES])
+                           stdout=clip(res.get("out") or "")[0])
     return _completed_result(command, res.get("code"),
                              (res.get("out") or "").encode(),
                              (res.get("err") or "").encode())
@@ -337,13 +336,16 @@ def _fallback_run(command: str, timeout: int) -> dict[str, Any]:
     from aiforge_core.runtime.run_interrupt import steered as _steered
     sid = chat_cancel.active()
     if sid is None:
-        return _run_plain(command, timeout)
+        try:
+            return _run_plain(command, timeout)
+        except Exception as exc:  # noqa: BLE001
+            return _err_result(command, str(exc))
     if _why(sid, only_replace=True) == "steer":
         return _steered(command=command)
     if chat_cancel.is_cancelled(sid):
         return _err_result(command, "stopped by user", stopped=True)
     try:
-        return _run_cancellable(command, timeout, sid, chat_cancel)
+        return _run_cancellable(command, timeout)
     except Exception as exc:  # noqa: BLE001
         return _err_result(command, str(exc))
 
@@ -406,10 +408,7 @@ def bash(
     _create_session(_run_id)
 
     if command.rstrip().endswith("&"):
-        subprocess.run(
-            ["tmux", "send-keys", "-t", name, command, "Enter"],
-            check=True, capture_output=True,
-        )
+        send_text(name, typed_form(command))
         return {
             "ok": True, "command": command, "backgrounded": True,
             "returncode": 0, "stdout": "", "truncated": False,

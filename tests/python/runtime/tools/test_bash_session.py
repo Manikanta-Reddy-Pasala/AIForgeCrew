@@ -18,7 +18,6 @@ so every drain is bounded and ends in a process-group kill.
 """
 from __future__ import annotations
 
-import subprocess
 import types as pytypes
 
 import pytest
@@ -61,8 +60,20 @@ def tmux(monkeypatch):
 
 
 def _sent(state):
-    """The keystrokes typed into the pane, in order."""
-    return [c[4] for c in state["calls"] if c[:2] == ["tmux", "send-keys"]]
+    """The text typed into the pane (``send-keys -l``), in order."""
+    return [c[-1] for c in state["calls"]
+            if c[:3] == ["tmux", "send-keys", "-l"]]
+
+
+@pytest.fixture(autouse=True)
+def _no_leftover_jobs():
+    yield
+    from aiforge_core.runtime import cmd_jobs
+    from aiforge_core.runtime.tools import _tmux_job as TJ
+    for job in list(cmd_jobs._JOBS.values()):
+        if isinstance(job, TJ.PaneJob):
+            cmd_jobs._forget(job)
+    TJ._BUSY.clear()
 
 
 # ─── which session a call belongs to ───────────────────────────────────
@@ -152,6 +163,7 @@ def test_the_session_is_created_with_a_parseable_prompt(tmux, repo_root):
     assert B._create_session("r1") == "aiforge-r1"
     typed = _sent(tmux)
     assert typed[0] == B._PROMPT_PS1
+    assert "PS2=''" in typed[0], "continuation lines echo as typed"
     assert typed[1] == "clear"
     assert B._active_sessions["r1"] == "aiforge-r1"
 
@@ -238,13 +250,45 @@ def test_a_restart_wipes_the_session_first(tmux, repo_root, monkeypatch):
     assert killed == ["r1"]
 
 
-def test_a_huge_answer_is_capped(tmux, repo_root):
-    big = "y" * (B._STDOUT_CAP_BYTES + 500)
+def test_a_huge_answer_is_capped_keeping_its_head_and_tail(tmux, repo_root):
+    """The error a failing build prints is at the END: a head-only cut
+    dropped it."""
+    big = "START\n" + "y" * (B._STDOUT_CAP_BYTES + 500) + "\nerror: boom"
     tmux["panes"] = [f"{_prompt(0)}\n", f"{_prompt(0)}\n",
-                     f"{_prompt()}\nc\n{big}\n{_prompt(0)}\n"]
+                     f"{_prompt()}\nc\n{big}\n{_prompt(1)}\n"]
     res = B.bash("c", _run_id="r1")
-    assert len(res["stdout"]) == B._STDOUT_CAP_BYTES
+    assert len(res["stdout"]) <= B._STDOUT_CAP_BYTES
     assert res["truncated"] is True
+    assert res["stdout"].startswith("START")
+    assert res["stdout"].endswith("error: boom")
+    assert "chars omitted" in res["stdout"]
+
+
+def test_clip_keeps_short_text_whole():
+    assert B.clip("abc") == ("abc", False)
+    out, cut = B.clip("h" * 100 + "t" * 100, cap=60)
+    assert cut is True and len(out) <= 60 + 48
+
+
+def test_a_command_ending_in_a_semicolon_keeps_it(tmux, repo_root):
+    """tmux reads an argument ending in ';' as its own command separator
+    (``echo a;`` was typed as ``echo a``, ``find … \\;`` lost the
+    backslash); the last ';' is sent escaped, and the text literally."""
+    tmux["panes"] = [f"{_prompt(0)}\n"]
+    B.send_text("s", "find . -exec ls {} \\;")
+    B.send_text("s", "Enter")
+    sends = [c for c in tmux["calls"] if c[:2] == ["tmux", "send-keys"]]
+    assert sends[0] == ["tmux", "send-keys", "-l", "-t", "s", "--",
+                        "find . -exec ls {} \\\\;"]
+    assert sends[1] == ["tmux", "send-keys", "-t", "s", "Enter"]
+    assert sends[2][-1] == "Enter" and "-l" in sends[2], \
+        "a command that is a key name is typed, not pressed"
+
+
+def test_a_multi_line_command_is_typed_as_one_group():
+    assert B.typed_form("echo a") == "echo a"
+    assert B.typed_form("echo a\n") == "echo a"
+    assert B.typed_form("cd x\nmake test\n") == "{ cd x\nmake test\n}"
 
 
 def test_an_empty_command_never_reaches_a_shell(tmux):
@@ -293,135 +337,73 @@ def test_nothing_is_stripped_from_an_empty_body():
 # ─── the tmux-less fallback ────────────────────────────────────────────
 
 
-class _Proc:
-    """A subprocess that exits after ``polls`` polls."""
-
-    def __init__(self, polls=1, rc=0, out=b"out", err=b"", hang=False):
-        self.pid = 4242
-        self._polls = polls
-        self.returncode = None
-        self._rc = rc
-        self._out, self._err = out, err
-        self._hang = hang
-        self.communicated = 0
-
-    def poll(self):
-        self._polls -= 1
-        if self._polls <= 0:
-            self.returncode = self._rc
-            return self._rc
-        return None
-
-    def communicate(self, timeout=None):
-        self.communicated += 1
-        if self._hang and self.communicated == 1:
-            raise subprocess.TimeoutExpired("cmd", timeout or 0)
-        return self._out, self._err
-
-
-@pytest.fixture
-def spawn(monkeypatch):
-    """A stubbed Popen plus a no-op process-group kill."""
-    state: dict = {"proc": _Proc(), "killed": []}
-    monkeypatch.setattr(B.subprocess, "Popen",
-                        lambda *a, **k: state.update(kw=k) or state["proc"])
-    from aiforge_core.runtime import proc_signals as _ps
-    # Signals go through runtime/proc_signals now (one audited place that
-    # refuses group 0 and this process's own group), so the stub belongs there
-    # rather than on each caller's `os`.
-    monkeypatch.setattr(_ps.os, "getpgid", lambda pid: 999)
-    monkeypatch.setattr(_ps.os, "killpg",
-                        lambda pgid, sig: state["killed"].append((pgid, sig)))
-    monkeypatch.setattr(B.time, "sleep", lambda s: None)
-    return state
-
-
-@pytest.fixture
-def cancel(monkeypatch):
-    from aiforge_core.runtime import chat_cancel
-    state: dict = {"sid": 7, "cancelled": False, "pgids": []}
-    monkeypatch.setattr(chat_cancel, "active", lambda: state["sid"])
-    monkeypatch.setattr(chat_cancel, "is_cancelled",
-                        lambda sid: state["cancelled"])
-    monkeypatch.setattr(chat_cancel, "track_pgid",
-                        lambda sid, pgid: state["pgids"].append((sid, pgid)))
-    return state
-
-
-def test_a_chat_run_gets_its_own_process_group(spawn, cancel, repo_root,
-                                               monkeypatch):
+def test_a_chat_run_gets_its_own_process_group(repo_root, monkeypatch):
     """So Stop can kill a whole build tree, not just the shell."""
-    import time as _t
-    monkeypatch.setattr(_t, "sleep", lambda s: None)
-    res = B._fallback_run("make", 30)
+    from aiforge_core.runtime import chat_cancel
+    pgids: list = []
+    monkeypatch.setattr(chat_cancel, "active", lambda: 7)
+    monkeypatch.setattr(chat_cancel, "is_cancelled", lambda sid: False)
+    monkeypatch.setattr(chat_cancel, "track_pgid",
+                        lambda sid, pgid: pgids.append((sid, pgid)))
+    res = B._fallback_run("echo out", 30)
     assert res["ok"] is True
-    assert res["stdout"] == "out"
-    assert spawn["kw"]["start_new_session"] is True
-    assert cancel["pgids"] == [(7, 999)]
+    assert res["stdout"].strip() == "out"
+    assert len(pgids) == 1 and pgids[0][0] == 7 and pgids[0][1] > 1
 
 
-def test_stop_kills_the_tree_mid_build(spawn, cancel, repo_root):
-    spawn["proc"] = _Proc(polls=5)
-    cancel["cancelled"] = True
-    res = B._run_cancellable("make", 30, 7,
-                             __import__("aiforge_core.runtime.chat_cancel",
-                                        fromlist=["x"]))
+def test_stop_kills_the_tree_mid_build(repo_root, monkeypatch):
+    import time as _t
+    from aiforge_core.runtime import chat_cancel
+    state = {"n": 0}
+
+    def _cancelled(_sid):
+        state["n"] += 1
+        return state["n"] > 2               # Stop arrives mid-build
+    monkeypatch.setattr(chat_cancel, "active", lambda: 7)
+    monkeypatch.setattr(chat_cancel, "is_cancelled", _cancelled)
+    monkeypatch.setattr(chat_cancel, "track_pgid", lambda *a: None)
+    began = _t.monotonic()
+    res = B._fallback_run("sleep 60", 120)
+    assert _t.monotonic() - began < 20
     assert res["stopped"] is True
     assert res["error"] == "stopped by user"
-    assert spawn["killed"] == [(999, 9)]
 
 
-def test_a_run_already_stopped_never_spawns(spawn, cancel, repo_root,
-                                            monkeypatch):
-    cancel["cancelled"] = True
+def test_a_run_already_stopped_never_spawns(repo_root, monkeypatch):
+    from aiforge_core.runtime import chat_cancel
+    monkeypatch.setattr(chat_cancel, "active", lambda: 7)
+    monkeypatch.setattr(chat_cancel, "is_cancelled", lambda sid: True)
     monkeypatch.setattr(B.subprocess, "Popen",
                         lambda *a, **k: pytest.fail("spawned after Stop"))
     assert B._fallback_run("make", 30)["stopped"] is True
 
 
-def test_a_command_that_outlives_its_budget_is_killed(spawn, cancel, repo_root,
-                                                      monkeypatch):
+def test_a_command_that_outlives_its_budget_is_killed(repo_root, monkeypatch):
     import time as _t
-    spawn["proc"] = _Proc(polls=99)
-    ticks = iter([0.0, 100.0, 100.0])
-    monkeypatch.setattr(_t, "monotonic", lambda: next(ticks))
-    monkeypatch.setattr(_t, "sleep", lambda s: None)
-    res = B._run_cancellable("sleep 999", 1, 7,
-                             __import__("aiforge_core.runtime.chat_cancel",
-                                        fromlist=["x"]))
+    from aiforge_core.runtime import chat_cancel
+    monkeypatch.setattr(chat_cancel, "active", lambda: 7)
+    monkeypatch.setattr(chat_cancel, "is_cancelled", lambda sid: False)
+    monkeypatch.setattr(chat_cancel, "track_pgid", lambda *a: None)
+    began = _t.monotonic()
+    res = B._fallback_run("sleep 60", 1)
+    assert _t.monotonic() - began < 20
     assert res["error"] == "timeout"
     assert res["truncated"] is True
-    assert spawn["killed"] == [(999, 9)]
 
 
-def test_a_daemon_grandchild_cannot_block_the_drain_forever(spawn):
-    """`npm run dev &` inherits the stdout pipe; communicate() would never
-    return, so the drain is bounded and ends in a group kill."""
-    proc = _Proc(hang=True)
-    assert B._drain_bounded(proc) == (b"out", b"")
-    assert spawn["killed"] == [(999, 9)]
-
-
-def test_a_process_that_will_not_reap_still_returns(spawn):
-    class _Stuck(_Proc):
-        def communicate(self, timeout=None):
-            raise subprocess.TimeoutExpired("cmd", 5)
-    assert B._kill_group_and_reap(_Stuck()) == (b"", b"")
-
-
-def test_a_spawn_failure_is_a_soft_error(spawn, cancel, repo_root, monkeypatch):
-    monkeypatch.setattr(B.subprocess, "Popen",
+def test_a_spawn_failure_is_a_soft_error(repo_root, monkeypatch):
+    import subprocess as _sp
+    from aiforge_core.runtime import chat_cancel
+    monkeypatch.setattr(chat_cancel, "active", lambda: 7)
+    monkeypatch.setattr(chat_cancel, "is_cancelled", lambda sid: False)
+    monkeypatch.setattr(_sp, "Popen",
                         lambda *a, **k: (_ for _ in ()).throw(OSError("no sh")))
     res = B._fallback_run("make", 30)
     assert res["ok"] is False
     assert "no sh" in res["error"]
 
 
-def test_outside_a_chat_run_the_plain_path_is_used(spawn, repo_root,
-                                                   monkeypatch):
+def test_outside_a_chat_run_the_plain_path_is_used(repo_root, monkeypatch):
     from aiforge_core.runtime import chat_cancel
     monkeypatch.setattr(chat_cancel, "active", lambda: None)
-    monkeypatch.setattr(B.subprocess, "run",
-                        lambda *a, **k: pytypes.SimpleNamespace(
-                            returncode=0, stdout=b"hi", stderr=b""))
-    assert B._fallback_run("echo hi", 5)["stdout"] == "hi"
+    assert B._fallback_run("echo hi", 5)["stdout"].strip() == "hi"
