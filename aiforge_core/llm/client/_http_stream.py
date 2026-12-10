@@ -65,14 +65,42 @@ class _StreamAssembler:
         except Exception:  # noqa: BLE001 — a display hook never fails a call
             pass
 
+    def _tool_index(self, tc: dict) -> int:
+        """The slot a tool-call delta belongs to. Servers that leave ``index``
+        out (or send null) stream one call as several deltas: they continue
+        the last open call unless a new call id starts another."""
+        idx = tc.get("index")
+        if isinstance(idx, bool):
+            idx = None
+        if idx is not None:
+            try:
+                return int(idx)
+            except (TypeError, ValueError):
+                pass
+        if not self.tools:
+            return 0
+        last = max(self.tools)
+        new_id = tc.get("id")
+        if new_id and self.tools[last]["id"] and new_id != self.tools[last]["id"]:
+            return last + 1
+        return last
+
     def _merge_tool(self, tc: dict) -> None:
-        slot = self.tools.setdefault(int(tc.get("index", len(self.tools))), {
+        if not isinstance(tc, dict):
+            return
+        slot = self.tools.setdefault(self._tool_index(tc), {
             "id": "", "type": "function", "function": {"name": "", "arguments": ""}})
         if tc.get("id"):
             slot["id"] = tc["id"]
         fn = tc.get("function") or {}
-        slot["function"]["name"] += fn.get("name") or ""
-        slot["function"]["arguments"] += fn.get("arguments") or ""
+        if not isinstance(fn, dict):
+            return
+        slot["function"]["name"] += str(fn.get("name") or "")
+        args = fn.get("arguments")
+        if isinstance(args, (dict, list)):
+            # Some servers send the arguments already parsed, in one piece.
+            args = json.dumps(args)
+        slot["function"]["arguments"] += str(args) if args else ""
 
     def feed(self, chunk: dict) -> None:
         _pkg()._raise_if_model_dropped(chunk)

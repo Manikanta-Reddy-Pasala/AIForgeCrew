@@ -91,13 +91,39 @@ def test_a_server_that_ignores_stream_is_read_as_json():
     assert body["choices"][0]["message"]["content"] == "whole"
 
 
+_STREAM_400 = b'{"error": "stream_options is not supported"}'
+
+
+def test_a_400_not_about_streaming_is_raised_and_streaming_stays_on(monkeypatch):
+    calls = []
+
+    def once(ep, payload, timeout_s, cancel, sent, sink):
+        calls.append(sink is not None)
+        raise urllib.error.HTTPError(
+            "u", 400, "bad", {}, io.BytesIO(b'{"error": "context length exceeded"}'))
+
+    monkeypatch.setattr(_http, "_post_cancellable_once", once)
+    monkeypatch.setattr(_http, "_NO_STREAM", set())
+    tok = _http._DELTA_SINK.set(lambda k, t: None)
+    ep = type("E", (), {"base_url": "http://ctx/v1"})()
+    try:
+        with pytest.raises(urllib.error.HTTPError) as got:
+            _http._post_cancellable(ep, b'{"model":"m"}', 5, None)
+    finally:
+        _http._DELTA_SINK.reset(tok)
+    assert calls == [True]                       # not re-sent unstreamed
+    assert "http://ctx/v1" not in _http._NO_STREAM
+    from aiforge_core.llm.client._errors import http_err_body
+    assert "context length" in http_err_body(got.value)   # body still readable
+
+
 def test_a_refused_stream_is_retried_unstreamed(monkeypatch):
     calls = []
 
     def once(ep, payload, timeout_s, cancel, sent, sink):
         calls.append(("stream" in json.loads(payload), sink is not None))
         if sink is not None:
-            raise urllib.error.HTTPError("u", 400, "bad", {}, io.BytesIO(b""))
+            raise urllib.error.HTTPError("u", 400, "bad", {}, io.BytesIO(_STREAM_400))
         return {"choices": [{"message": {"content": "ok"}}]}
 
     monkeypatch.setattr(_http, "_post_cancellable_once", once)
@@ -175,7 +201,7 @@ def test_an_endpoint_that_refused_streaming_is_not_asked_again(monkeypatch):
     def once(ep, payload, timeout_s, cancel, sent, sink):
         calls.append(sink is not None)
         if sink is not None:
-            raise urllib.error.HTTPError("u", 400, "bad", {}, io.BytesIO(b""))
+            raise urllib.error.HTTPError("u", 400, "bad", {}, io.BytesIO(_STREAM_400))
         return {"choices": [{"message": {"content": "ok"}}]}
 
     monkeypatch.setattr(_http, "_post_cancellable_once", once)

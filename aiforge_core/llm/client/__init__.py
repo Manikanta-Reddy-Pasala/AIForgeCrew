@@ -290,7 +290,7 @@ def _complete_raw_once(role: str, messages: list[dict], *,
         if _mo.stall_budget_spent(exc):
             raise       # the turn's stall budget is spent: no other model either
         body = _native_model_chain(role, ep, payload, timeout_s,
-                                   meter=_meter_tok)
+                                   meter=_meter_tok, exc=exc)
         if body is None:
             _perf_record("LLM", role, _t0)
             raise exc
