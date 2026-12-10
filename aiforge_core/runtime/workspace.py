@@ -151,6 +151,19 @@ def _resolve_repo_dir_for_ticket(ticket) -> str | None:
         f"{getattr(ticket, 'title', '') or ''}\n{getattr(ticket, 'body', '') or ''}")
 
 
+def _repo_dir_for(ticket, root) -> "str | None":
+    """A child shares its root's worktree, so with no project of its own it
+    runs in the ROOT's repo; scanning the child's own text first could pick a
+    different repo merely mentioned in it. A child that names its own project
+    keeps it."""
+    own = (getattr(ticket, "project", "") or "").strip()
+    if root is not ticket and not own:
+        return (_resolve_repo_dir_for_ticket(root)
+                or _resolve_repo_dir_for_ticket(ticket))
+    return (_resolve_repo_dir_for_ticket(ticket)
+            or _resolve_repo_dir_for_ticket(root))
+
+
 def _root_ticket(ticket):
     """Walk to the top of the parent chain — the branch is named for it."""
     root = ticket
@@ -244,6 +257,10 @@ def _reset_reused_worktree(repo_dir: str, repo_name: str, branch: str,
 def _persist_branch(ticket, branch: str) -> None:
     if ticket.branch == branch:
         return
+    # In memory too: the PR step reads ticket.branch on THIS run and falls
+    # back to aiforge/<ID> when it is empty, so a first run would push a
+    # different branch than every rerun (which reads the persisted one).
+    ticket.branch = branch
     try:
         # Use the public store API — `tickets` is the store MODULE, which has no
         # `_conn` (that lives on the backend classes); the old raw-SQL call
@@ -259,8 +276,7 @@ def ensure_branch_and_worktree(ticket) -> str | None:
     """Return absolute worktree path or ``None`` when no target repo."""
     root = _root_ticket(ticket)
     branch = _branch_name(ticket, root.identifier)
-    repo_dir = (_resolve_repo_dir_for_ticket(ticket)
-                or _resolve_repo_dir_for_ticket(root))
+    repo_dir = _repo_dir_for(ticket, root)
     if not repo_dir:
         return None
     # resolve_repo_dir already verified it's a git dir
