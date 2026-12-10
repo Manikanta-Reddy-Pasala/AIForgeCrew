@@ -30,6 +30,7 @@ import { reduceTurn } from './Chat.reduce';
 import { followAfterScroll } from '../chatFollow';
 import { planFacts, stages, stopReason, usageLine } from '../turnInfo';
 import { clickable, backdrop } from '../a11y';
+import { atEdge, freshCursor, rememberInput, step as historyStep } from './Chat.history';
 
 // Module-level builder-launch guard: epoch-ms of the last ?builder= launch.
 // Lives OUTSIDE the component so a lazy-route/Suspense REMOUNT can't reset it
@@ -1101,6 +1102,8 @@ export default function Chat({ project }: { project?: ChatProject } = {}) {
   const followRef = useRef<{ stick: boolean; top: number; el: HTMLDivElement | null; sid: number | null }>(
     { stick: true, top: 0, el: null, sid: null });
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  // ↑ / ↓ in the message box: what you typed before (Chat.history).
+  const historyCursor = useRef(freshCursor());
   // The message box grows with what is typed, up to COMPOSER_MAX_LINES; past
   // that it scrolls. Empty, it goes back to its resting height.
   useEffect(() => {
@@ -1231,6 +1234,8 @@ export default function Chat({ project }: { project?: ChatProject } = {}) {
   function replyToDraft() {
     const text = input.trim();
     if (!text) return;
+    rememberInput(text);
+    historyCursor.current = freshCursor();
     putComposer('');
     answerDraft(text);
   }
@@ -2118,7 +2123,11 @@ export default function Chat({ project }: { project?: ChatProject } = {}) {
     // ... and a closed task list: the new turn's list is a new list, even
     // when its slugs and statuses come to read the same.
     setDismissedDock('');
-    if (overrideContent === undefined) putComposer('');
+    if (overrideContent === undefined) {
+      rememberInput(q);                 // typed by you: ↑ brings it back
+      historyCursor.current = freshCursor();
+      putComposer('');
+    }
     const runMode: ChatMode = overrideMode ?? chatMode;
     setActiveRunMode(runMode);   // remember it so canSteer can disable for team
     // Edit-and-resend: consume the pending "editing from" marker for this send.
@@ -2284,6 +2293,8 @@ export default function Chat({ project }: { project?: ChatProject } = {}) {
     // FE2: never steer a gated run (resolve the approval first).
     // FE6: ignore re-entry while a steer POST is already in flight.
     if (!q || !busy || activeId === null || pendingApproval || steering) return;
+    rememberInput(q);
+    historyCursor.current = freshCursor();
     setSteering(true);
     followRef.current.stick = true;   // your own message is shown where it lands
     putComposer('');
@@ -2514,6 +2525,26 @@ export default function Chat({ project }: { project?: ChatProject } = {}) {
   }
 
   function onKey(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown')
+        && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey
+        && !e.nativeEvent.isComposing) {
+      const dir = e.key === 'ArrowUp' ? 'up' : 'down';
+      if (atEdge(e.currentTarget, dir)) {
+        const next = historyStep(historyCursor.current, dir, input);
+        if (next !== null) {
+          e.preventDefault();
+          putComposer(next);
+          const el = e.currentTarget;
+          // caret at the start after ↑ and the end after ↓, so the next press
+          // keeps walking even through a multi-line entry
+          setTimeout(() => {
+            const at = dir === 'up' ? 0 : el.value.length;
+            el.selectionStart = el.selectionEnd = at;
+          }, 0);
+        }
+        return;
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       if (draftInChat) { replyToDraft(); return; }   // answers the draft
