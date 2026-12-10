@@ -128,8 +128,11 @@ try:
     _MAX_OBS_TEST = max(_MAX_OBS, int(os.environ.get("AIFORGE_CHAT_MAX_OBS_TEST", "12000")))
 except (TypeError, ValueError):
     _MAX_OBS_TEST = 12000
+#: ``mvnd``/``mvnw`` too: the fast Maven loop (_fast_maven) rewrites a plain
+#: ``mvn`` to ``/path/mvnd``, and ``\bmvn\b`` matches neither — on a box with
+#: the daemon no Maven run counted as a test (no result reuse, no progress).
 _TEST_CMD = re.compile(r"\b(pytest|py\.test|unittest|tox|nox|npm (?:run )?test|yarn test|"
-                       r"pnpm test|jest|vitest|mocha|mvn|gradle|gradlew|go (?:test|build|vet)|"
+                       r"pnpm test|jest|vitest|mocha|mvnd|mvnw|mvn|gradlew|gradle|sbt|go (?:test|build|vet)|"
                        r"cargo (?:test|build|check)|dotnet (?:test|build)|make(?: \w+)?|"
                        r"ctest|tsc|eslint|ruff|mypy|pyright)\b")
 

@@ -215,12 +215,12 @@ def execute_ipython_cell(
             _km.interrupt_kernel()
         except Exception:  # noqa: BLE001
             pass
-    stdout = drained["stdout"][:_STDOUT_CAP_BYTES]
-    stderr = drained["stderr"][:_STDOUT_CAP_BYTES]
-    truncated = (
-        len(drained["stdout"]) > _STDOUT_CAP_BYTES
-        or len(drained["stderr"]) > _STDOUT_CAP_BYTES
-    )
+    # Head AND tail: a traceback / final value prints last, and a head-only
+    # cut handed the model pages of progress and none of the error.
+    from aiforge_core.runtime.tools.bash import clip
+    stdout, cut_out = clip(drained["stdout"], _STDOUT_CAP_BYTES)
+    stderr, cut_err = clip(drained["stderr"], _STDOUT_CAP_BYTES)
+    truncated = cut_out or cut_err
     if drained["timed_out"]:
         return {
             "ok": False, "error": "timeout",

@@ -32,3 +32,10 @@ def test_non_test_commands_are_never_reused(monkeypatch):
 def test_off_switch(monkeypatch):
     monkeypatch.setenv("AIFORGE_CHAT_TEST_REUSE", "0")
     assert _shell._test_reuse("mvn test", "/r") == (None, None, None)
+
+
+def test_maven_daemon_and_wrapper_runs_are_test_commands():
+    for cmd in ("mvnd -o test", "/home/u/.local/bin/mvnd -q test -Dtest=X",
+                "cd /r && timeout 300 /opt/mvnd/bin/mvnd test", "./mvnw verify",
+                "sbt test"):
+        assert _shell.is_test_command("run_command", {"cmd": cmd}), cmd

@@ -257,6 +257,23 @@ def alias_writes_as(name: str) -> "str | None":
     return _ALIAS_WRITES_AS.get(name or "")
 
 
+#: Alias → the real tool it runs, for the policy/approval gate (which keys on
+#: real tool names). No-op aliases (todo_write, task) are absent: nothing to gate.
+_ALIAS_TARGETS = {
+    "read": "file_read", "write": "file_write", "patch": "file_patch",
+    "edit": "file_patch", "str_replace": "file_patch", "ls": "list_dir",
+    "shell": "run_shell", "run": "run_shell", "grep": "grep_repo",
+    "search": "grep_repo", "http_get": "fetch_url", "web_fetch": "fetch_url",
+    "commit": "git_commit", "git_add_commit": "git_commit", "glob": "list_dir",
+}
+
+
+def alias_target(name: str) -> "str | None":
+    """The real tool alias ``name`` runs (``commit`` → ``git_commit``), else
+    None (not an alias, or a no-op one)."""
+    return _ALIAS_TARGETS.get(name or "")
+
+
 def call_alias(name: str, args: dict | None):
     """Run a training-alias the model typed. None when ``name`` is not one.
 

@@ -262,7 +262,7 @@ def test_a_huge_output_is_capped(kernel):
     big = "z" * (K._STDOUT_CAP_BYTES + 100)
     res = _run(kernel, [_msg("stream", {"name": "stdout", "text": big}),
                         _msg("status", {"execution_state": "idle"})])
-    assert len(res["stdout"]) == K._STDOUT_CAP_BYTES
+    assert len(res["stdout"]) <= K._STDOUT_CAP_BYTES
     assert res["truncated"] is True
 
 
@@ -337,3 +337,11 @@ def test_the_kernel_gets_this_runs_repo(monkeypatch):
     finally:
         request_context.reset_repo_root(tok)
     assert seen["env"]["AIFORGE_REPO_ROOT"] == "/this/run"
+
+
+def test_long_output_keeps_the_tail(monkeypatch):
+    """A traceback prints last: a head-only cut dropped it."""
+    big = "x" * 20000 + "\nTraceback: the real error\n"
+    from aiforge_core.runtime.tools.bash import clip
+    out, cut = clip(big, K._STDOUT_CAP_BYTES)
+    assert cut and "the real error" in out and len(out) <= K._STDOUT_CAP_BYTES + 64

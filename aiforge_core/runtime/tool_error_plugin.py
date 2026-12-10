@@ -50,6 +50,9 @@ class PhantomToolGuardPlugin(BasePlugin):
         refusal = _scope_refusal(name, args, tool_context)
         if refusal is not None:
             return refusal
+        refusal = await _gate_refusal(name, args)
+        if refusal is not None:
+            return refusal
         try:
             from aiforge_core.runtime.doer_tools._tools import call_alias
             aliased = call_alias(name, args)
@@ -84,6 +87,29 @@ def _scope_refusal(name: str, args: dict, tool_context) -> "dict | None":
                     name, exc)
         return {"ok": False, "error": "scope_check_failed",
                 "hint": f"use the {name!r} tool's real name instead"}
+
+
+async def _gate_refusal(name: str, args: dict) -> "dict | None":
+    """An alias dispatched here also skipped the approval gate (policy deny,
+    risky-command ask, Review edits), so ``commit`` / ``write`` ran where
+    ``git_commit`` / ``file_write`` would have asked. The gate runs here for
+    the tool the alias stands for, exactly as its before-tool callback would:
+    off with AIFORGE_TOOL_GATE=0, and a gate bug lets the call through (as
+    there) rather than wedge the run."""
+    import os
+    if os.environ.get("AIFORGE_TOOL_GATE", "1") in {"0", "false", ""}:
+        return None
+    try:
+        from aiforge_core.runtime.doer_tools._tools import alias_target
+        target = alias_target(name)
+        if target is None:
+            return None
+        from aiforge_core.runtime import tool_gate
+        return await tool_gate._gate(target, args)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("phantom_tool_guard: approval gate failed for %r (allow): %s",
+                      name, exc)
+        return None
 
 
 __all__ = ["PhantomToolGuardPlugin"]

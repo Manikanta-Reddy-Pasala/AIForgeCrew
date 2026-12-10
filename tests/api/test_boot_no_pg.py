@@ -74,10 +74,11 @@ def test_agents_endpoint_does_not_500_on_sqlite(client):
     rows = r.json()
     assert isinstance(rows, list)
     names = {row["role"] for row in rows}
-    # The roster now shows EVERY agent (grouped), incl. the chat slot + the
-    # context/verifier fan-out sub-agents; only the synthetic default is hidden.
+    # The roster lists the agents that run; the synthetic default and the
+    # dead fan-out sub-agents (agents._HIDDEN_ALWAYS) are never shown.
     assert "_default" not in names
-    assert {"chat", "ctx_memory", "verify_risk", "doer"} <= names
+    assert {"chat", "doer"} <= names
+    assert not {"ctx_memory", "verify_risk"} & names
     # Each row carries a group + description for the grouped UI.
     assert all("group" in row and "description" in row for row in rows)
 
@@ -345,3 +346,4 @@ def test_update_status_missing_ticket_returns_none(client):
     _, store = client
     # was crashing with an FK IntegrityError (insert_event on a missing id)
     assert store.update_status(987654, "in_progress") is None
+
