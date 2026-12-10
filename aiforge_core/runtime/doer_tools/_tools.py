@@ -243,6 +243,16 @@ _ALIAS_FNS = {
 }
 
 
+#: Aliases that write a file → the canonical tool whose scope rules apply.
+_ALIAS_WRITES_AS = {"write": "file_write", "patch": "file_patch",
+                    "edit": "file_patch", "str_replace": "file_patch"}
+
+
+def alias_writes_as(name: str) -> "str | None":
+    """The file-writing tool alias ``name`` stands for, else None."""
+    return _ALIAS_WRITES_AS.get(name or "")
+
+
 def call_alias(name: str, args: dict | None):
     """Run a training-alias the model typed. None when ``name`` is not one.
 
@@ -434,6 +444,10 @@ def multi_edit(edits: list) -> dict:
     new_text}`` (first-match replace, file_patch semantics). Returns a per-edit
     result list; ``ok`` is True only when every edit applied.
 
+    All or nothing: every edit is applied in memory first, and the files are
+    written only when all of them applied. A batch that failed at edit 3
+    used to leave edits 1-2 on disk, so sending it again failed on those.
+
     The KISS / SoC oversize nudge is hoisted once onto the batch result (not
     repeated on every per-edit entry) so N edits on one large file do not
     spam the same warning N times.
@@ -441,25 +455,83 @@ def multi_edit(edits: list) -> dict:
     if not isinstance(edits, list) or not edits:
         return {"ok": False, "error": "edits must be a non-empty list of "
                 "{path, old_text, new_text}"}
+    import contextlib
+
+    from ._fs import _file_key, _file_lock
+    keys = sorted({_file_key(str(e.get("path") or ""))
+                   for e in edits if isinstance(e, dict)})
+    with contextlib.ExitStack() as held:
+        for key in keys:                     # one order: no lock cycle
+            held.enter_context(_file_lock(key))
+        return _multi_edit_locked(edits)
+
+
+def _multi_edit_locked(edits: list) -> dict:
+    from aiforge_core.runtime import line_endings
+    from aiforge_core.runtime.edit_match import replace_once
+
+    from ..sandbox import resolve_inside_root
+    from ..syntax_guard import attach_oversize
+    from ._fs import _NOT_UTF8, record_touch
+    files: dict[str, list] = {}              # abspath → [Path, path, body]
     results = []
-    ok_all = True
-    warning = None
     for i, e in enumerate(edits):
         if not isinstance(e, dict):
             results.append({"i": i, "ok": False, "error": "not an object"})
-            ok_all = False
             continue
-        r = file_patch(str(e.get("path") or ""),
-                       str(e.get("old_text") or e.get("old_str") or ""),
-                       str(e.get("new_text") or e.get("new_str") or ""))
-        if warning is None and r.get("warning"):
-            warning = r["warning"]
-        r = {k: v for k, v in r.items() if k != "warning"}
+        path = str(e.get("path") or "")
+        r = _plan_edit(path, e, files, resolve_inside_root, replace_once,
+                       _NOT_UTF8)
         results.append({"i": i, "path": e.get("path"), **r})
-        ok_all = ok_all and bool(r.get("ok"))
-    out = {"ok": ok_all, "results": results}
+    if not all(r.get("ok") for r in results):
+        for r in results:
+            if r.get("ok"):
+                r["written"] = False
+        return {"ok": False, "results": results,
+                "error": "nothing written: fix the failed edit(s) and send "
+                         "the whole batch again"}
+    warning = None
+    try:
+        for p, path, body in files.values():
+            line_endings.write(p, body)      # a CRLF file stays CRLF
+            record_touch(path)
+            if warning is None:
+                warning = attach_oversize({"ok": True}, path, body).get(
+                    "warning")
+    except OSError as exc:
+        return {"ok": False, "results": results, "error": str(exc)}
+    out = {"ok": True, "results": results}
     if warning:
         out["warning"] = warning
+    return out
+
+
+def _plan_edit(path, e, files, resolve_inside_root, replace_once,
+               not_utf8) -> dict:
+    """Apply one edit to the in-memory copy of its file."""
+    try:
+        p = resolve_inside_root(path)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)}
+    key = str(p)
+    if key not in files:
+        if not p.is_file():
+            return {"ok": False, "error": "not_found"}
+        try:
+            files[key] = [p, path, p.read_text(encoding="utf-8")]
+        except UnicodeDecodeError:
+            return dict(not_utf8)
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)}
+    hit = replace_once(files[key][2],
+                       str(e.get("old_text") or e.get("old_str") or ""),
+                       str(e.get("new_text") or e.get("new_str") or ""))
+    if not hit.get("ok"):
+        return {k: v for k, v in hit.items() if k != "body"}
+    files[key][2] = hit["body"]
+    out = {"ok": True, "replaced": True}
+    if hit.get("how") not in (None, "exact"):
+        out["matched"] = hit["how"]
     return out
 
 

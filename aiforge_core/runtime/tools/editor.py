@@ -187,6 +187,18 @@ def _str_replace(
     return attach_oversize(out, path, new_body)
 
 
+def _insert_lines(lines: list[str], at: int, new_str: str) -> list[str]:
+    """``lines`` with ``new_str`` as whole lines after line ``at``. The text
+    was spliced in as-is: without a trailing newline it glued onto the next
+    line, and after a last line with no newline it glued onto that one."""
+    before, after = list(lines[:at]), lines[at:]
+    if before and not before[-1].endswith("\n"):
+        before[-1] += "\n"
+    if new_str and after and not new_str.endswith("\n"):
+        new_str += "\n"
+    return before + [new_str] + after
+
+
 def _insert(
     path: str, insert_line: int | None, new_str: str | None,
 ) -> dict[str, Any]:
@@ -203,8 +215,7 @@ def _insert(
     if insert_line < 0 or insert_line > len(lines):
         return {"ok": False, "error": "line_out_of_range",
                 "path": path, "total_lines": len(lines)}
-    new_lines = lines[:insert_line] + [new_str] + lines[insert_line:]
-    new_body = "".join(new_lines)
+    new_body = "".join(_insert_lines(lines, insert_line, new_str))
     ok, err_msg = _syntax_check(path, new_body)
     if not ok:
         return {"ok": False, "error": err_msg, "path": path,
@@ -294,14 +305,30 @@ def editor(
     # beside this call, and write_text truncates the file before it fills it.
     from aiforge_core.runtime.doer_tools._fs import _file_lock
     with _file_lock(path):
-        if command == "view":
-            return _view(path, view_range)
-        if command == "create":
-            return _create(path, file_text)
-        if command == "str_replace":
-            return _str_replace(path, old_str, new_str)
-        if command == "insert":
-            return _insert(path, insert_line, new_str)
-        if command == "undo_edit":
-            return _undo_edit(path)
-        return {"ok": False, "error": "unknown_command", "command": command}
+        try:
+            return _dispatch(command, path, file_text, old_str, new_str,
+                             insert_line, view_range)
+        except UnicodeDecodeError:
+            # A non-UTF-8 file (Latin-1 source, a binary): raised out of the
+            # tool, this aborted the whole agent run.
+            return {"ok": False, "error": "not_utf8", "path": path,
+                    "hint": "the file is not UTF-8 text; edit it with bash "
+                            "(iconv / sed) or leave it alone"}
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "error": str(exc) or type(exc).__name__,
+                    "path": path}
+
+
+def _dispatch(command, path, file_text, old_str, new_str, insert_line,
+              view_range) -> dict[str, Any]:
+    if command == "view":
+        return _view(path, view_range)
+    if command == "create":
+        return _create(path, file_text)
+    if command == "str_replace":
+        return _str_replace(path, old_str, new_str)
+    if command == "insert":
+        return _insert(path, insert_line, new_str)
+    if command == "undo_edit":
+        return _undo_edit(path)
+    return {"ok": False, "error": "unknown_command", "command": command}

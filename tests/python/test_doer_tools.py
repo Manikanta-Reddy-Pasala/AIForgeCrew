@@ -58,10 +58,13 @@ def test_validate_unbalanced_parens() -> None:
     assert not ok
 
 
-def test_validate_empty_rejected() -> None:
-    ok, err = dt.validate_syntax("a.py", "")
-    assert not ok
-    assert "empty" in err
+@pytest.mark.parametrize("path", ["pkg/__init__.py", ".gitkeep", "x.java",
+                                  "a.js"])
+def test_an_empty_file_is_a_valid_file(path) -> None:
+    """``__init__.py`` / ``.gitkeep`` are empty by design; refusing empty
+    content blocked them outright."""
+    assert dt.validate_syntax(path, "") == (True, "")
+    assert dt.validate_syntax(path, "  \n") == (True, "")
 
 
 def test_validate_java_python_kwargs_rejected(
@@ -96,6 +99,89 @@ def test_validate_java_annotation_with_eq_allowed() -> None:
 def test_validate_unknown_extension_passes_when_balanced() -> None:
     ok, err = dt.validate_syntax("notes.txt", "hello world\n")
     assert ok, err
+
+
+@pytest.mark.parametrize("path,text", [
+    ("notes.md", "Smile :)\n- item (see [1\n"),
+    ("notes.txt", "1) first\n2) second\n"),
+    ("conf.yaml", "pattern: '[a-z'\n"),
+    ("page.html", "<p>a ) b</p>\n"),
+    ("run.cfg", "x = {\n"),
+])
+def test_prose_markup_and_config_are_not_brace_counted(path, text) -> None:
+    """The brace-balance heuristic is for code: in a README a ':)' is not a
+    cut file, and refusing it blocked valid writes."""
+    assert dt.validate_syntax(path, text) == (True, "")
+
+
+def test_unbalanced_braces_still_refuse_a_cut_code_file(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "aiforge_core.runtime.syntax_guard._external_syntax",
+        lambda path, content: None)
+    for path in ("x.ts", "x.cs", "x.rs", "x.c"):
+        ok, err = dt.validate_syntax(path, "fn f() {\n  call(\n")
+        assert not ok and "unbalanced" in err, path
+
+
+@pytest.mark.parametrize("src", [
+    "class X {\n  void f() {\n    int x = y + 1;\n    a = b * c;\n  }\n}\n",
+    "class X {\n  void f() {\n    for (i = 0, j = 1; i < j; i++) {}\n  }\n}\n",
+    "class X {\n  boolean f() {\n    return g(a == 1, b == 2);\n  }\n}\n",
+    "class X {\n  @Column(name = \"n\", length = 9)\n  String s;\n}\n",
+])
+def test_ordinary_java_is_not_mistaken_for_python_kwargs(src,
+                                                         monkeypatch) -> None:
+    """The old sniff refused any ``x = y`` followed by a space or comma — an
+    ordinary assignment — whenever javac was not installed."""
+    monkeypatch.setattr(
+        "aiforge_core.runtime.syntax_guard._external_syntax",
+        lambda path, content: None)
+    assert dt.validate_syntax("X.java", src) == (True, "")
+
+
+def _has_node() -> bool:
+    import shutil
+    return shutil.which("node") is not None
+
+
+@pytest.mark.skipif(not _has_node(), reason="node not on PATH")
+@pytest.mark.parametrize("src", [
+    "const A = () => <div className=\"x\">{1}</div>;\nmodule.exports = A;\n",
+    "import React from 'react';\nexport default function A() {\n"
+    "  return <div>{1}</div>;\n}\n",
+    "import x from 'y';\nexport const a = x;\n",
+    "export const b = await Promise.resolve(1);\n",
+])
+def test_jsx_and_es_modules_in_a_js_file_pass(src) -> None:
+    """``node --check`` parses .js as a CommonJS script without JSX: valid
+    React / ES-module code was refused as a syntax error."""
+    assert dt.validate_syntax("App.js", src) == (True, "")
+
+
+@pytest.mark.skipif(not _has_node(), reason="node not on PATH")
+def test_a_broken_js_file_is_still_refused() -> None:
+    ok, err = dt.validate_syntax("a.js", "function f( {\n")
+    assert not ok and "syntax" in err
+
+
+def test_an_es_module_is_checked_again_as_a_module(monkeypatch) -> None:
+    """An older node that refuses ``import`` in a .js script: the file is
+    checked again as .mjs, and its answer is the verdict."""
+    from aiforge_core.runtime import syntax_guard as sg
+    seen: list = []
+
+    def _run(argv, **_k):
+        seen.append(argv[-1])
+        import types
+        if argv[-1].endswith(".mjs"):
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        return types.SimpleNamespace(
+            returncode=1, stdout="",
+            stderr="SyntaxError: Cannot use import statement outside a module")
+    monkeypatch.setattr(sg.shutil, "which", lambda b: "/usr/bin/" + b)
+    monkeypatch.setattr(sg.subprocess, "run", _run)
+    assert sg.validate_syntax("m.js", "import x from 'y';\n") == (True, "")
+    assert seen[0].endswith("m.js") and seen[1].endswith("m.mjs")
 
 
 # ─── file_write integration ───────────────────────────────────────────

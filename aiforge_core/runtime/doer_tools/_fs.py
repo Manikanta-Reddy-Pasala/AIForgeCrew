@@ -68,10 +68,11 @@ def reset_touched() -> None:
 
 
 # Per-process read cache so the doer↔refiner↔feedback loop doesn't re-read
-# unchanged files every iteration. Keyed by (abspath, mtime_ns): a
-# file_write/file_patch bumps mtime → auto-miss → fresh read, so a stale
-# entry can never be served. Bounded FIFO.
-_READ_CACHE: dict[str, tuple[int, str]] = {}
+# unchanged files every iteration. Keyed by abspath, checked against
+# (mtime_ns, size): a write changes one of them → miss → fresh read. The size
+# catches a rewrite inside the filesystem's mtime granularity (coarse on some
+# mounts), which mtime alone served stale. Bounded FIFO.
+_READ_CACHE: dict[str, tuple[tuple[int, int], str]] = {}
 _READ_CACHE_MAX = 256
 _CACHE_LOCK = threading.Lock()
 # One lock per resolved path. ADK gathers a reply's calls, and a threaded
@@ -122,9 +123,10 @@ def file_read(path: str) -> dict:
             return {"ok": False, "error": f"not a file: {path}"}
         ap = str(p)
         try:
-            mt = p.stat().st_mtime_ns
+            st = p.stat()
+            mt = (st.st_mtime_ns, st.st_size)
         except OSError:
-            mt = -1
+            mt = (-1, -1)
         with _CACHE_LOCK:
             hit = _READ_CACHE.get(ap)
             text = hit[1] if hit is not None and hit[0] == mt else None
@@ -213,7 +215,8 @@ def file_write(path: str, content: str) -> dict:
         if refusal is not None:
             return refusal
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content, encoding="utf-8")
+        from aiforge_core.runtime import line_endings
+        line_endings.write(p, content)      # a CRLF file stays CRLF
         record_touch(path)
         return attach_oversize(
             {"ok": True, "path": path,
@@ -241,14 +244,23 @@ def file_patch(path: str, old_text: str, new_text: str) -> dict:
         if not hit["ok"]:
             return hit
         new_body = hit["body"]
-        p.write_text(new_body, encoding="utf-8")
+        from aiforge_core.runtime import line_endings
+        line_endings.write(p, new_body)     # a CRLF file stays CRLF
         record_touch(path)
         out = {"ok": True, "path": path, "replaced": True}
         if hit["how"] != "exact":
             out["matched"] = hit["how"]
         return attach_oversize(out, path, new_body)
-    except OSError as exc:
+    except UnicodeDecodeError:
+        return dict(_NOT_UTF8)
+    except (OSError, ValueError) as exc:
         return {"ok": False, "error": str(exc)}
+
+
+# Raised out of a tool, a non-UTF-8 file aborted the whole agent run.
+_NOT_UTF8 = {"ok": False, "error": "not_utf8",
+             "hint": "the file is not UTF-8 text; change it with the shell "
+                     "(iconv / sed) or leave it alone"}
 
 
 def list_dir(path: str = "") -> dict:

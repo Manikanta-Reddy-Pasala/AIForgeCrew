@@ -172,6 +172,31 @@ def test_insert_missing_file(repo):
     assert out["error"] == "not_found"
 
 
+def test_insert_without_a_trailing_newline_is_its_own_line(repo):
+    """The text used to be spliced in as-is and glued onto the next line."""
+    (repo / "doc.md").write_text("a\nb\n", encoding="utf-8")
+    assert ed.editor("insert", "doc.md", insert_line=1, new_str="X")["ok"]
+    assert (repo / "doc.md").read_text() == "a\nX\nb\n"
+
+
+def test_insert_after_a_last_line_without_newline(repo):
+    (repo / "doc.md").write_text("a\nb", encoding="utf-8")
+    assert ed.editor("insert", "doc.md", insert_line=2, new_str="X\n")["ok"]
+    assert (repo / "doc.md").read_text() == "a\nb\nX\n"
+
+
+def test_a_non_utf8_file_is_an_error_not_a_crash(repo):
+    """A Latin-1 file raised UnicodeDecodeError out of the tool and aborted
+    the whole agent run."""
+    (repo / "latin.txt").write_bytes(b"caf\xe9\n")
+    out = ed.editor("str_replace", "latin.txt", old_str="caf", new_str="x")
+    assert out == {"ok": False, "error": "not_utf8", "path": "latin.txt",
+                   "hint": out["hint"]}
+    out = ed.editor("insert", "latin.txt", insert_line=0, new_str="x\n")
+    assert out["ok"] is False and out["error"] == "not_utf8"
+    assert (repo / "latin.txt").read_bytes() == b"caf\xe9\n"
+
+
 # ─── undo_edit ──────────────────────────────────────────────────────────
 
 
