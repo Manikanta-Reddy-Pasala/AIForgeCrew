@@ -376,15 +376,36 @@ def seal(cwd: str, message: str = "aiforge: remaining edits") -> list[str]:
     ws = for_cwd(cwd)
     try:
         _protected.revert(cwd, ws.start_sha if ws is not None else "HEAD")
-        _git(["add", "-A", "--", *seal_pathspecs()], cwd)
+        added = _git(["add", "-A", "--", *seal_pathspecs()], cwd)
         names = _out(["diff", "--cached", "--name-only"], cwd).splitlines()
     except Exception as exc:  # noqa: BLE001
         log.debug("seal skipped: %s", exc)
         return []
+    if getattr(added, "returncode", 0) and _unstaged(cwd):
+        # Nothing (or only part) was staged: returning [] here reads as
+        # "nothing left" and the caller would remove the worktree with the
+        # work still in it. (A non-zero add that staged everything — e.g. the
+        # "paths are ignored" warning for an excluded artifact — is fine.)
+        raise SealError("could not stage the remaining edits in "
+                        f"{cwd}: {(added.stderr or added.stdout or '').strip()[:200]}")
     names = [n for n in names if n]
     if names and not _commit(cwd, message):
         raise SealError(f"could not commit {len(names)} file(s) in {cwd}")
     return names
+
+
+def _unstaged(cwd: str) -> bool:
+    """True when seal's pathspecs still show changed or new files that are not
+    staged (or the check itself fails — then assume work is at risk)."""
+    try:
+        p = _git(["status", "--porcelain", "--untracked-files=all", "--",
+                  *seal_pathspecs()], cwd)
+    except Exception:  # noqa: BLE001
+        return True
+    if p.returncode != 0:
+        return True
+    return any(len(line) > 1 and line[1] != " "
+               for line in (p.stdout or "").splitlines())
 
 
 def _commit(cwd: str, message: str) -> bool:
@@ -429,7 +450,9 @@ def close_quiet(ws: TeamWorkspace) -> str:
         stuck = str(exc)
     except Exception as exc:  # noqa: BLE001 — cleanup below must still run
         log.debug("close: seal skipped: %s", exc)
-    if not stuck and team_run_life.has_pending(ws.cwd, untracked=False):
+    # Untracked files count: seal stages new files too, so any still here
+    # were NOT committed — `worktree remove --force` would delete them.
+    if not stuck and team_run_life.has_pending(ws.cwd, untracked=True):
         stuck = "uncommitted changes remain"
     _protected.clear(ws.cwd)
     with _LOCK:
