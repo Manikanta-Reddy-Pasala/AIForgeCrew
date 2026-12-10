@@ -351,11 +351,46 @@ def _anchor_paths(subs: list, cwd: str):
     return subs
 
 
-def _drain_run(q, session_id, subs: list, cwd: str, cancelled):
-    """Stream the runner's events, folding mid-run steering into SPEC.md."""
+def _stop_wait_s() -> float:
+    try:
+        return max(0.0, float(os.environ.get("AIFORGE_PARALLEL_STOP_WAIT_S", "30")))
+    except (TypeError, ValueError):
+        return 30.0
+
+
+def _await_runner_end(q, seen: dict, timeout_s: float) -> bool:
+    """After Stop the stream quits early, but the runner thread is still
+    winding down (finishing the subtask in hand, committing). Consume its
+    remaining events until its end sentinel, bounded by ``timeout_s``, so the
+    report reads the runner's real result instead of an unset one. True when
+    the runner finished."""
+    import queue as _queue
+    import time as _time
+    if seen.get("end"):
+        return True
+    deadline = _time.monotonic() + timeout_s
+    while True:
+        left = deadline - _time.monotonic()
+        if left <= 0:
+            return False
+        try:
+            item = q.get(timeout=left)
+        except _queue.Empty:
+            return False
+        if item is None:
+            seen["end"] = True
+            return True
+
+
+def _drain_run(q, session_id, subs: list, cwd: str, cancelled,
+               seen: "dict | None" = None):
+    """Stream the runner's events, folding mid-run steering into SPEC.md.
+    ``seen['end']`` is set when the runner's end sentinel was read."""
     while True:
         item = q.get()
         if item is None:
+            if seen is not None:
+                seen["end"] = True
             return
         yield item
         yield from _steering_drain(session_id, subs, cwd)
@@ -453,11 +488,19 @@ def stream_parallel_team(prompt: str, cwd: str, subtasks: list[dict] | None = No
         args=(_make_runner(cwd, base, subs, _spec_runner(cwd, spec_md),
                            on_status, cancelled, spec_md, q, result),),
         name="parallel-chat", daemon=True).start()
-    yield from _with_usage(_drain_run(q, session_id, subs, cwd, cancelled),
+    seen: dict = {}
+    yield from _with_usage(_drain_run(q, session_id, subs, cwd, cancelled, seen),
                            session_id)
 
-    agg = result.get("agg") or {}
     if cancelled():
+        wait_s = _stop_wait_s()
+        if not _await_runner_end(q, seen, wait_s):
+            yield {"type": "message", "text":
+                   f"**Stopped** — the subtasks were still winding down after "
+                   f"{wait_s:.0f}s; whatever they finish is committed in the "
+                   "workspace. Verification + integration were skipped."}
+            return
+        agg = result.get("agg") or {}
         yield {"type": "message", "text":
                f"**Stopped** — {agg.get('done', 0)}/{len(subs)} subtasks finished "
                "before you hit Stop. Their work is committed in the workspace; "
@@ -466,6 +509,7 @@ def stream_parallel_team(prompt: str, cwd: str, subtasks: list[dict] | None = No
     if result.get("err"):
         yield {"type": "message", "text": f"Parallel run error: {result['err']}"}
         return
+    agg = result.get("agg") or {}
     yield from _finalize(cwd, subs, spec_md, agg, start_sha, cancelled)
 
 # ---- cross-group names (bottom import = cycle-safe; all defs above are set) ----
