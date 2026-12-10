@@ -331,12 +331,15 @@ def test_attached_files_are_stamped_into_metadata(client, create_env):
     client.post("/api/tickets",
                 json={"title": "t",
                       "attached_files": [{"name": "a.txt", "content_b64": "eA=="}]})
-    patch = [s for s in create_env["status"] if s[2]][-1][2]
+    patch = [p for p in create_env["patched"] if p[1]][-1][1]
     assert patch["attached_files"][0]["name"] == "a.txt"
+    # metadata only: the status read at create time is never re-written (a
+    # runner may already have claimed the ticket)
+    assert create_env["status"] == []
 
 
 def test_a_failed_metadata_stamp_does_not_fail_the_create(client, create_env, monkeypatch):
-    monkeypatch.setattr(tk.tickets_mod, "update_status",
+    monkeypatch.setattr(tk.tickets_mod, "patch_fields",
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db gone")))
     assert client.post("/api/tickets",
                        json={"title": "t",
