@@ -109,6 +109,15 @@ def fresh_start(st, why: str):
             _condense(st)
     except Exception:  # noqa: BLE001
         pass
+    # The stuck counters start over whether or not the handoff restart took:
+    # a failed restart (short transcript, no saved copy) still begins a new
+    # attempt, and the per-action lifetime ceiling would otherwise refuse a
+    # test command the earlier attempts already ran many times.
+    try:
+        from aiforge_core.runtime.chat_agent._turn._stuck.state import reset
+        reset(st, "fresh_start")
+    except Exception:  # noqa: BLE001
+        pass
     st.stuck_escalations = 0
     st.wrapping_up = False
     st.time_warned = False
@@ -120,7 +129,10 @@ def fresh_start(st, why: str):
         setattr(st, name, 0)
         setattr(st, name + "_total", 0)
     st.finish_sb = 0
-    note = ("[keep going — not the user] The previous attempt " + why.rstrip(".") +
+    # ... and the done check again: with its per-turn calls spent, every later
+    # unfinished answer would pass as final unchecked.
+    st.done_check_calls = 0
+    note =("[keep going — not the user] The previous attempt " + why.rstrip(".") +
             ". The task is not done and this chat is set to keep going: do NOT stop, "
             "summarise or ask to stop. Solve it with a DIFFERENT idea than every approach "
             "listed as failed" + _tried(st) + ". Re-check the code on disk first, pick "

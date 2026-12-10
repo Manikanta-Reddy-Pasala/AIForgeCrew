@@ -11,7 +11,12 @@ here once, with its default, and a reset names a *scope*:
                  until the change of approach);
 * ``escalation`` a change of approach was sent: same as ``recovery``;
 * ``restart``    the context was replaced by a handoff: also forget the
-                 identical-run count and the recent-outputs window.
+                 identical-run count and the recent-outputs window;
+* ``fresh_start`` "Keep going" started the work over: everything ``restart``
+                 forgets, plus the per-action counts (per-state strikes, the
+                 backstop and the whole-run lifetime ceiling). Without that a
+                 test command run ~3 x backstop times over the attempts was
+                 refused for the rest of a turn meant to keep going.
 
 A finished task-board item clears none of this (a recovery budget refills in
 ``may_recover`` from real progress), so there is no ``item`` scope.
@@ -85,6 +90,10 @@ _SCOPES = {
     "escalation": {"recent_calls": _CLEAR},
     "restart": {"recent_calls": _CLEAR, "recent_outputs": _CLEAR,
                 "identical_run": None},
+    "fresh_start": {"recent_calls": _CLEAR, "recent_outputs": _CLEAR,
+                    "identical_run": None, "strikes": _CLEAR,
+                    "backstop": _CLEAR, "lifetime": _CLEAR,
+                    "lifetime_forgiven": _CLEAR, "stuck_escalations": 0},
 }
 
 

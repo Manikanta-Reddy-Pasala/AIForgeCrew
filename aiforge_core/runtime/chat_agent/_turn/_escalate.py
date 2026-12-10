@@ -146,11 +146,39 @@ def _condense_on_trip() -> bool:
         not in ("0", "false", "no", "off")
 
 
+def _progressed_since_last_trip(st) -> bool:
+    """True when, since the previous stuck trip, one more task-board item was
+    finished or the turn's best test result improved (fewer failures). Only
+    then do the trips start counting from zero again: a long task that gets
+    stuck now and then, and moves on each time, must not reach the limit on
+    trips spread over all of its progress. Both signals are bounded (a board
+    has so many items, failures cannot drop below zero), so a run that never
+    finishes anything still meets the limit."""
+    try:
+        from ._progress import _closed_items
+        closed = _closed_items(st)
+    except Exception:  # noqa: BLE001
+        closed = 0
+    best = getattr(st, "best_fails", None)
+    prev = getattr(st, "esc_progress_mark", None)
+    try:
+        st.esc_progress_mark = (closed, best)
+    except Exception:  # noqa: BLE001 — a state that takes no new field
+        return False
+    if prev is None:
+        return False
+    p_closed, p_best = prev
+    return closed > p_closed or (best is not None and p_best is not None
+                                 and best < p_best)
+
+
 def escalate(st, why: str):
     """One stuck trip. Yields a status line and queues the nudge (and a
     condense) on ``st.convo``; returns ``"continue"`` to keep the run going, or
     ``"wrap_up"`` once the limit is spent and the model has been told to
     summarise (the caller then ends the turn if it still does not)."""
+    if _progressed_since_last_trip(st):
+        st.stuck_escalations = 0      # real progress: the earlier trips are paid off
     n = getattr(st, "stuck_escalations", 0) + 1
     st.stuck_escalations = n
     arm_reasoning(st)
@@ -161,8 +189,9 @@ def escalate(st, why: str):
     if wrapping and chat_keep_going.may_restart(st):
         # "Keep going": never ask the model to summarise and stop — that
         # summary was accepted as the answer and the turn ended before the
-        # ladder's fresh start. Hand straight to the fresh start instead.
-        _remember_failure(st, why)
+        # ladder's fresh start. Hand straight to the fresh start instead:
+        # it records this failed attempt (with the reason) and resets the
+        # stuck state, so neither is done here (twice was a duplicate entry).
         return "wrap_up"
     if wrapping:
         st.wrapping_up = True         # "what is done, what remains" is the answer now

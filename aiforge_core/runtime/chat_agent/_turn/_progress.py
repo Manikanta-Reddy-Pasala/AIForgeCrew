@@ -286,7 +286,8 @@ def strike(st, sig, per_state: bool = True) -> str:
     Three counts: repeats in the current workspace state (``per_state``);
     repeats since the workspace last reached a new state through a known
     edit (the backstop); and repeats in the whole run, which nothing resets
-    but a recovery (the lifetime ceiling, 3 × the backstop)."""
+    but a recovery or a "Keep going" fresh start (the lifetime ceiling,
+    3 × the backstop)."""
     sig = _short(sig)
     _remember(st.lifetime, sig, st.lifetime.get(sig, 0) + 1)
     _remember(st.backstop, sig, st.backstop.get(sig, 0) + 1)
