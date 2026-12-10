@@ -327,8 +327,11 @@ def _attach_files(t, attached_files) -> None:
     patched_md = dict(t.metadata or {})
     patched_md["attached_files"] = attach_meta
     try:
-        tickets_mod.update_status(t.id, t.status, role="api",
-                                  metadata_patch={"attached_files": attach_meta})
+        # Metadata only: a runner may have claimed the ticket since it was
+        # created, so re-writing the status read at create time ('todo') would
+        # revert an in_progress run.
+        tickets_mod.patch_fields(t.id,
+                                 metadata_patch={"attached_files": attach_meta})
         t.metadata = patched_md
     except Exception:  # noqa: BLE001
         pass

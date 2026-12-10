@@ -302,8 +302,18 @@ class SqliteBackend:
                     reset.append(int(r["id"]))
         return reset
 
+    def _begin_write(self, c) -> None:
+        """Take SQLite's write lock BEFORE a read-merge-write: the module _LOCK
+        only serialises this process's threads, and two writers that both read
+        the metadata and then write their merge would drop one of the patches."""
+        try:
+            c.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError:
+            pass   # a txn is already open — the write still lands
+
     def set_status(self, ticket_id, status, completed, metadata_patch) -> "dict | None":
-        with self._conn() as c:
+        with _LOCK, self._conn() as c:
+            self._begin_write(c)
             cur = c.execute("SELECT metadata FROM tickets WHERE id = ?",
                             (ticket_id,)).fetchone()
             if cur is None:
@@ -325,7 +335,8 @@ class SqliteBackend:
         """Update whitelisted column ``fields`` (+ shallow-merge
         ``metadata_patch``). Backend-agnostic replacement for the api layer's
         old raw-Postgres UPDATE (which broke in SQLite/--lite mode)."""
-        with self._conn() as c:
+        with _LOCK, self._conn() as c:
+            self._begin_write(c)
             cur = c.execute("SELECT metadata FROM tickets WHERE id = ?",
                             (ticket_id,)).fetchone()
             if cur is None:

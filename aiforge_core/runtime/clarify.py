@@ -97,15 +97,31 @@ def _ask_llm(ticket, ambiguous: list[str] | None = None) -> list[str]:
     return qs[:3]
 
 
-def maybe_clarify(ticket) -> bool:
+def _mark_clarified(ticket) -> None:
+    """Metadata only: the ticket is already claimed (in_progress). Writing the
+    status again would revert a ticket cancelled / re-queued meanwhile."""
+    tickets_mod.patch_fields(ticket.id, metadata_patch={"clarified": True})
+
+
+def _lost(lost) -> bool:
+    try:
+        return bool(lost is not None and lost.is_set())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def maybe_clarify(ticket, lost=None) -> bool:
     """Return True if the run was HALTED to ask the user (caller should
-    stop processing this ticket); False to proceed with the pipeline."""
+    stop processing this ticket); False to proceed with the pipeline.
+
+    ``lost`` is the run's claim-lost event: when it is set (the ticket was
+    cancelled or taken over during the triage call) nothing is written and the
+    run halts."""
     if not _interactive(ticket) or _clarified(ticket):
         return False
     if not _thin(ticket):
         # Body is already substantive — don't run the over-eager gate; proceed.
-        tickets_mod.update_status(ticket.id, "in_progress", role="clarify",
-                                  metadata_patch={"clarified": True})
+        _mark_clarified(ticket)
         return False
     try:
         ambiguous = _ambiguous_candidates(ticket)
@@ -113,10 +129,13 @@ def maybe_clarify(ticket) -> bool:
     except Exception as exc:  # noqa: BLE001
         log.warning("clarify.skip ticket=%s err=%s", ticket.identifier, exc)
         return False
+    if _lost(lost):
+        log.info("clarify.claim_lost ticket=%s — nothing written",
+                 ticket.identifier)
+        return True
     if not questions:
         # clear enough — mark so we never re-ask, then proceed.
-        tickets_mod.update_status(ticket.id, "in_progress", role="clarify",
-                                  metadata_patch={"clarified": True})
+        _mark_clarified(ticket)
         return False
     body = "I need a bit more detail before I start:\n" + "\n".join(
         f"- {q}" for q in questions)

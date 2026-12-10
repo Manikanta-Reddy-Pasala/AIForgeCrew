@@ -30,7 +30,7 @@ def calls(monkeypatch):
     monkeypatch.setattr(orch, "_setup_ticket_workspace",
                         lambda t: pytest.fail("a workflow ticket must not build a worktree"))
     monkeypatch.setattr(orch, "_clarify_parked",
-                        lambda t: pytest.fail("a workflow ticket is not clarified"))
+                        lambda t, *a: pytest.fail("a workflow ticket is not clarified"))
     return got
 
 
@@ -79,7 +79,7 @@ def test_an_unknown_workflow_blocks_instead_of_running_the_code_pipeline(monkeyp
 
 def test_code_tickets_still_take_the_pipeline(monkeypatch):
     seen = []
-    monkeypatch.setattr(orch, "_clarify_parked", lambda t: seen.append("clarify") or True)
+    monkeypatch.setattr(orch, "_clarify_parked", lambda t, *a: seen.append("clarify") or True)
     orch._run_claimed_ticket(_ticket(route="code", route_workflow=None))
     assert seen == ["clarify"]
 
