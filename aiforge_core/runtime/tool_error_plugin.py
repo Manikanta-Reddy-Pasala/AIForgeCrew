@@ -46,9 +46,13 @@ class PhantomToolGuardPlugin(BasePlugin):
         if not any(m in msg for m in _NOT_FOUND_MARKERS):
             return None
         name = getattr(tool, "name", None) or "?"
+        args = tool_args if isinstance(tool_args, dict) else {}
+        refusal = _scope_refusal(name, args, tool_context)
+        if refusal is not None:
+            return refusal
         try:
             from aiforge_core.runtime.doer_tools._tools import call_alias
-            aliased = call_alias(name, tool_args if isinstance(tool_args, dict) else {})
+            aliased = call_alias(name, args)
         except Exception:  # noqa: BLE001
             aliased = None
         if aliased is not None:
@@ -61,6 +65,25 @@ class PhantomToolGuardPlugin(BasePlugin):
                      "Do NOT call it again. Ignore it and continue — produce "
                      "your response as plain text."
         }
+
+
+def _scope_refusal(name: str, args: dict, tool_context) -> "dict | None":
+    """An alias run here never passes the agent's before-tool callbacks, so
+    ``write`` / ``edit`` / … wrote past the ticket's scope allowlist. The
+    scope check runs here first, as for the tool the alias stands for. A
+    failing check refuses (fail-closed): the write is what it guards."""
+    try:
+        from aiforge_core.runtime.doer_tools._tools import alias_writes_as
+        target = alias_writes_as(name)
+        if target is None:
+            return None
+        from aiforge_core.runtime import scope_guard
+        return scope_guard.check_call(target, args, tool_context)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("phantom_tool_guard: scope check failed for %r: %s",
+                    name, exc)
+        return {"ok": False, "error": "scope_check_failed",
+                "hint": f"use the {name!r} tool's real name instead"}
 
 
 __all__ = ["PhantomToolGuardPlugin"]

@@ -79,6 +79,12 @@ _PATH_EXTRACTORS = {
     "file_patch": _write_paths,
     "multi_edit": _multi_edit_paths,
     "rename_symbol": _rename_symbol_paths,
+    # The training aliases (doer_tools._tools) write through file_write /
+    # file_patch: an alias call must not be the way around the allowlist.
+    "write": _write_paths,
+    "patch": _write_paths,
+    "edit": _write_paths,
+    "str_replace": _write_paths,
 }
 
 
@@ -236,50 +242,69 @@ def make_scope_guard_callback():
     that dict as the response — ADK propagates it as the tool result
     without invoking the real function.
     """
-    if os.environ.get("AIFORGE_SCOPE_GUARD", "1") in {"0", "false", ""}:
+    if not _guard_on():
         return None
 
     def _cb(*, tool, args, tool_context, **_kw):
-        try:
-            state = getattr(tool_context, "state", None) or {}
-            globs = _ticket_scope_globs(state)
-            if not globs:
-                return None  # no allowlist → no enforcement
-            tool_name = getattr(tool, "name", "") or ""
-            paths = _path_from_args(tool_name, args or {})
-            cwd = (state.get("cwd") or state.get("workspace_dir")
-                   or state.get("repo_root") or None)
-            if not cwd:
-                try:
-                    from aiforge_core.runtime import request_context as _rc
-                    cwd = _rc.get_workspace_dir() or _rc.get_repo_root()
-                except Exception:  # noqa: BLE001
-                    cwd = None
-            offenders = [p for p in paths
-                         if not _matches_any(p, globs, cwd=cwd)]
-            if offenders:
-                log.warning(
-                    "scope_guard.block tool=%s paths=%s globs=%s",
-                    tool_name, offenders, globs,
-                )
-                return {
-                    "ok": False,
-                    "error": "scope_violation",
-                    "blocked_paths": offenders,
-                    "scope_allowlist_globs": globs,
-                    "hint": (
-                        "Edit refused: path is outside the ticket's "
-                        "scope_allowlist_globs. Edit only files inside "
-                        "an allowed glob; if the fix genuinely needs a "
-                        "wider scope, say so in your verdict rationale "
-                        "so the operator can widen the allowlist."
-                    ),
-                }
-        except Exception as exc:  # noqa: BLE001
-            log.debug("scope_guard internal error (allow): %s", exc)
-        return None
+        return scope_refusal(getattr(tool, "name", "") or "", args,
+                             tool_context)
 
     return _cb
+
+
+def _guard_on() -> bool:
+    return os.environ.get("AIFORGE_SCOPE_GUARD", "1") not in {"0", "false", ""}
+
+
+def check_call(tool_name: str, args: dict, tool_context) -> "dict | None":
+    """The scope refusal for a call ADK never ran through the callback (a
+    training alias the phantom-tool guard dispatches itself); None when it
+    is allowed or the guard is off."""
+    if not _guard_on():
+        return None
+    return scope_refusal(tool_name, args, tool_context)
+
+
+def scope_refusal(tool_name: str, args, tool_context) -> "dict | None":
+    """The refusal dict when ``tool_name(args)`` writes outside the ticket's
+    ``scope_allowlist_globs``; None when it may run."""
+    try:
+        state = getattr(tool_context, "state", None) or {}
+        globs = _ticket_scope_globs(state)
+        if not globs:
+            return None  # no allowlist → no enforcement
+        paths = _path_from_args(tool_name, args or {})
+        cwd = (state.get("cwd") or state.get("workspace_dir")
+               or state.get("repo_root") or None)
+        if not cwd:
+            try:
+                from aiforge_core.runtime import request_context as _rc
+                cwd = _rc.get_workspace_dir() or _rc.get_repo_root()
+            except Exception:  # noqa: BLE001
+                cwd = None
+        offenders = [p for p in paths
+                     if not _matches_any(p, globs, cwd=cwd)]
+        if offenders:
+            log.warning(
+                "scope_guard.block tool=%s paths=%s globs=%s",
+                tool_name, offenders, globs,
+            )
+            return {
+                "ok": False,
+                "error": "scope_violation",
+                "blocked_paths": offenders,
+                "scope_allowlist_globs": globs,
+                "hint": (
+                    "Edit refused: path is outside the ticket's "
+                    "scope_allowlist_globs. Edit only files inside "
+                    "an allowed glob; if the fix genuinely needs a "
+                    "wider scope, say so in your verdict rationale "
+                    "so the operator can widen the allowlist."
+                ),
+            }
+    except Exception as exc:  # noqa: BLE001
+        log.debug("scope_guard internal error (allow): %s", exc)
+    return None
 
 
 # ── chat workspace jail ────────────────────────────────────────────────────
