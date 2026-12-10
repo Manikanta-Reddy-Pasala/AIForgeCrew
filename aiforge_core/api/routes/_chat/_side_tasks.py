@@ -77,16 +77,22 @@ def classify(text: str, mode: str = "simple") -> str:
     agent", "in parallel", "meanwhile", "side task"). ``mode`` no longer
     matters; it stays for callers that pass it."""
     del mode
+    return _classify(text)[0]
+
+
+def _classify(text: str) -> "tuple[str, bool]":
+    """``(kind, by_default)``: ``by_default`` is True when nothing in the
+    message decided it — only then may the side router look at it."""
     t = (text or "").strip()
     if not t:
-        return "steer"
+        return "steer", False
     try:
         from aiforge_core.runtime.run_interrupt import (
             text_cuts_running_work,
             text_replaces_work,
         )
         if text_cuts_running_work(t) or text_replaces_work(t):
-            return "steer"
+            return "steer", False
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -95,14 +101,14 @@ def classify(text: str, mode: str = "simple") -> str:
             # "is the side task done?" names a side task; it asks about one,
             # it does not order a new one (a fresh agent with that sentence
             # as its whole request went off doing work nobody asked for)
-            return "steer"
+            return "steer", False
     except Exception:  # noqa: BLE001
         pass
     if _EXISTING_SIDE_RE.search(t) and not _NEW_SIDE_RE.search(t):
-        return "steer"
+        return "steer", False
     if re.match(r"^\W*(?:side|sub)[\s-]*tasks?\s+(?:status|progress|done|result)", t, re.I):
-        return "steer"           # "side task status?"
-    return "task" if _SIDE_CUE_RE.search(t) else "steer"
+        return "steer", False    # "side task status?"
+    return ("task", False) if _SIDE_CUE_RE.search(t) else ("steer", True)
 
 
 def edits_files(text: str, mode: str) -> bool:
@@ -494,6 +500,22 @@ def _bg_running(session_id: int) -> int:
         return 0
 
 
+def _role_of(session_id: int) -> str:
+    try:
+        from aiforge_core.runtime import chat_store
+        return (chat_store.get_session(session_id) or {}).get("role") or "chat"
+    except Exception:  # noqa: BLE001
+        return "chat"
+
+
+def _separate(session_id: int, text: str) -> bool:
+    try:
+        from aiforge_core.runtime import chat_side_router
+        return chat_side_router.is_separate(session_id, text, _role_of(session_id))
+    except Exception:  # noqa: BLE001 — unsure: the run reads it
+        return False
+
+
 def _late_event(text: str) -> dict:
     from aiforge_core.runtime import chat_steer
     return chat_steer.reply_event(text, chat_steer.LATE_AUTOSENT)
@@ -527,8 +549,13 @@ def chat_side_message(session_id: int, body: _SideBody) -> dict:
                 noted = chat_runs.note(session_id, chat_steer.reply_event(
                     body.content, out["text"]))
                 return {"action": "status", "noted": noted, **out}
+    auto_side = False
     if want == "auto":
-        want = classify(body.content)
+        want, by_default = _classify(body.content)
+        if want == "steer" and by_default and _separate(session_id, body.content):
+            # Nothing to do with the running work: its own agent, in
+            # parallel, so the run is neither disturbed nor slowed down.
+            want, auto_side = "task", True
     if want == "steer":
         from aiforge_core.runtime import chat_runs, chat_status
 
@@ -557,4 +584,13 @@ def chat_side_message(session_id: int, body: _SideBody) -> dict:
     # user's bubble too, not only as a toast and a side task elsewhere.
     from aiforge_core.runtime import chat_runs, chat_steer
     chat_runs.note(session_id, chat_steer.steer_event(body.content, routed="task"))
-    return {"action": "task", "task": task}
+    out = {"action": "task", "task": task}
+    if auto_side:
+        out["auto"] = True              # the router decided, not the user
+        chat_runs.note(session_id, {
+            "type": "thought", "role": "system",
+            "text": "↗ separate from the running task — started as a side task "
+                    "so this run is not disturbed"})
+    if parallel_limit(_role_of(session_id)) <= 1:
+        out["single_slot"] = True       # it waits for the running turn
+    return out

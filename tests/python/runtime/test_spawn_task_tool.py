@@ -23,6 +23,9 @@ def wired(monkeypatch):
                         lambda sid, text, mode: created.append((sid, text, mode))
                         or {"id": 99, "task": {"state": "running"}})
     monkeypatch.setattr(request_context, "get_session_id", lambda: "7")
+    # wait:false runs in parallel only with more than one model slot (one
+    # slot: it runs now instead — test_side_router_1210)
+    monkeypatch.setenv("AIFORGE_CHAT_SIDE_TASKS_MAX", "3")
     _Store.sessions = {7: {"id": 7}}
     return created
 

@@ -32,6 +32,12 @@ os.environ["AIFORGE_OPENAI_COMPAT_BASE_URL"] = _DEAD_ENDPOINT
 # Production leaves it unset → classify_scope's own default "1" → LLM on.
 os.environ.setdefault("AIFORGE_OKR_SCOPE_LLM", "0")
 
+# The side router (runtime/chat_side_router) asks the model whether a mid-run
+# message is a separate task. Off in the suite, like the scope classifier:
+# routes that take a mid-run message stay deterministic (the message goes to
+# the run). Its own tests set it to "1".
+os.environ.setdefault("AIFORGE_CHAT_AUTO_SIDE", "0")
+
 # The operator's calls-per-minute ceiling (llm_max_rpm) is a real throttle: a
 # suite that drives the transport more than the ceiling allows would sit in the
 # limiter's queue for the rest of the run. Off in tests; the ceiling's own tests

@@ -68,9 +68,27 @@ def _t_spawn_task(args: dict, cwd: str) -> dict:
                 "(what to do, with the paths and names it needs)"}
     mode = _normalize_mode(str(args.get("mode") or "simple"))
     wait = _truthy(args.get("wait"), default=True)
+    if not wait and not _parallel_slots():
+        # One model slot: a side chat would only queue behind this turn and
+        # answer after it ended. Run it now instead; the result comes back.
+        res = _wait_nested(task, mode, cwd)
+        if isinstance(res, dict):
+            res.setdefault("note", "")
+            res["note"] = ("ran now, not in parallel: the model server serves one "
+                           "request at a time. " + res["note"]).strip()
+        return res
     if wait:
         return _wait_nested(task, mode, cwd)
     return _fire_side(task, mode)
+
+
+def _parallel_slots() -> bool:
+    """True when a side chat can really run beside this turn."""
+    try:
+        from aiforge_core.api.routes._chat._side_tasks import parallel_limit
+        return parallel_limit("chat") > 1
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _fire_side(task: str, mode: str) -> dict:

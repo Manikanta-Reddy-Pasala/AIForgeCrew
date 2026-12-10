@@ -2311,9 +2311,12 @@ export default function Chat({ project }: { project?: ChatProject } = {}) {
         // (r.noted); the page holds it itself only when that did not happen.
         if (!r.noted) setLiveTurn(prev => prev ? { ...prev, status: { question: q, text: r.text } } : prev);
       } else if (r.action === 'task') {
+        const why = r.auto ? 'Separate from the running task — ' : '';
         toast(r.task.state === 'running'
-          ? 'Started as a side task — this run keeps going'
-          : 'Queued as a side task — starts when it will not disturb the running one');
+          ? `${why}started as a side task in parallel — this run keeps going`
+          : r.single_slot
+            ? `${why}queued as a side task — the model server runs one request at a time, so it starts when this run ends`
+            : `${why}queued as a side task — starts when it will not disturb the running one`);
         loadSessions(true);
         loadSideTasks();
       } else if (r.action === 'send') {

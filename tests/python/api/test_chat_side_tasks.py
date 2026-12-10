@@ -14,6 +14,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from aiforge_core.runtime.chat_side_router import is_separate as _REAL_IS_SEPARATE
+
 
 @pytest.fixture
 def env(monkeypatch, tmp_path):
@@ -21,6 +23,10 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setenv("AIFORGE_CHAT_DB_PATH", str(tmp_path / "cfg" / "chat.db"))
     monkeypatch.setenv("AIFORGE_SESSION_COMPACT_ON_SWITCH", "0")
     monkeypatch.setenv("AIFORGE_CHAT_SIDE_TASKS_MAX", "3")
+    # The side router's model call is tested on its own (below): here no
+    # message is judged separate unless a test says so.
+    from aiforge_core.runtime import chat_side_router
+    monkeypatch.setattr(chat_side_router, "is_separate", lambda *a, **k: False)
     from aiforge_core.runtime import chat_store
     chat_store.reset_backend_for_tests()
     from aiforge_core.api.routes import chat as ch
@@ -427,13 +433,17 @@ def test_the_side_route_hands_the_live_messages_to_the_run(env, monkeypatch, tex
     assert env.started == [] and env.store.child_sessions(pid) == []
 
 
-def test_a_mid_run_message_is_never_sent_to_a_classifier(env, monkeypatch):
-    """No model call decides where a mid-run message goes: it goes to the run."""
+def test_a_mid_run_message_stays_with_the_run_when_the_router_call_fails(env, monkeypatch):
+    """The router's model call failing (down, slow, odd answer) never sends a
+    mid-run message away: it goes to the run."""
     from aiforge_core.llm import client
-    from aiforge_core.runtime import chat_interject
+    from aiforge_core.runtime import chat_interject, chat_side_router
+    monkeypatch.setattr(chat_side_router, "is_separate", _REAL_IS_SEPARATE)  # the real one
+    monkeypatch.setenv("AIFORGE_CHAT_AUTO_SIDE", "1")
+    monkeypatch.setattr(chat_side_router, "running_work", lambda sid: "- fix the build")
 
     def boom(*a, **k):
-        raise AssertionError("a mid-run message must not be classified")
+        raise RuntimeError("model down")
     monkeypatch.setattr(client, "complete", boom)
     pid = env.parent()
     chat_interject.set_steerable(pid, True)
@@ -496,3 +506,30 @@ def test_a_mid_run_message_not_given_to_the_run_still_shows_in_the_chat(env, mon
         ("reply", None, notes[2]["text"]),
     ]
     chat_runs.finish_all()
+
+
+def test_a_separate_request_mid_run_starts_its_own_agent(env, monkeypatch):
+    from aiforge_core.runtime import chat_interject, chat_runs, chat_side_router
+    monkeypatch.setattr(chat_runs, "_ensure_watchdog", lambda: None)
+    monkeypatch.setattr(chat_side_router, "is_separate", lambda *a, **k: True)
+    pid = env.parent()
+    chat_runs.start(pid)
+    chat_interject.set_steerable(pid, True)
+    r = env.client.post(f"/api/chat/sessions/{pid}/side",
+                        json={"content": "write a short summary of what docs/api.md covers"}).json()
+    assert r["action"] == "task" and r.get("auto") is True
+    assert chat_interject.peek_texts(pid) == []          # the run was not disturbed
+    chat_interject.clear(pid)
+    chat_runs.finish_all()
+
+
+def test_a_cue_or_a_stop_never_asks_the_router(env, monkeypatch):
+    from aiforge_core.runtime import chat_interject, chat_side_router
+    asked = []
+    monkeypatch.setattr(chat_side_router, "is_separate",
+                        lambda *a, **k: asked.append(a) or True)
+    pid = env.parent()
+    chat_interject.set_steerable(pid, True)
+    r = env.client.post(f"/api/chat/sessions/{pid}/side", json={"content": "stop that now"}).json()
+    assert r["action"] == "steer" and asked == []
+    chat_interject.clear(pid)

@@ -89,7 +89,9 @@ Tool arguments:
 - spawn_task   {{"task": "Add the --json flag to cli/report.py only; do not touch the other modules or tests", "mode": "simple", "wait": true}}
                 (SECOND AGENT for an independent slice. Default wait:true: it runs NOW in this turn and returns
                 its FINAL answer here; then you continue with your part. wait:false
-                starts a side chat and posts later (keep working; do not block).
+                starts a side chat that runs IN PARALLEL and posts later (keep working;
+                do not block) — use it for a part you do not need the result of to
+                carry on (another module, a separate question), so both go at once.
                 Use it when the request has 2+ independent layers/files/questions
                 that do not need the same open edits (e.g. two separate modules,
                 research vs code). Give the FULL task text with paths and
@@ -544,10 +546,12 @@ SUBAGENT_ASK_RULE = (
 _MULTI_AGENT = (
     "MULTI-AGENT (spawn_task): do the work yourself by default (when the user "
     "asks for a sub-agent, do as they ask). Hand a slice "
-    "to a second agent with spawn_task (wait:true default — you get its FINAL "
-    "in this turn) only when it is a large, independent part (another module "
-    "or layer that needs none of your open edits) and the board has more "
-    "such parts. Keep dependent edits on your own turn. ")
+    "to a second agent with spawn_task only when it is a large, independent "
+    "part (another module or layer that needs none of your open edits) and the "
+    "board has more such parts: wait:false when you can carry on without its "
+    "result (it runs in parallel and its answer is posted to the chat), "
+    "wait:true when you need its FINAL to continue. Keep dependent edits on "
+    "your own turn. ")
 
 
 #: Added to the system prompt only when the run has no step cap and no
