@@ -138,7 +138,20 @@ def typed_form(command: str) -> str:
     cmd = command.rstrip("\r\n")
     if "\n" not in cmd:
         return cmd
+    if _REPL_FIRST_LINE.match(cmd.split("\n", 1)[0]):
+        # The later lines are input for the program the first line starts
+        # (python3, psql, node …), not bash: grouped they would be parsed
+        # as bash and fail. Typed line by line, as they always were.
+        return cmd
     return "{ " + cmd + "\n}"
+
+
+#: A first line that only starts an interactive program (no script / -c /
+#: -e argument), so the lines after it are that program's input.
+_REPL_FIRST_LINE = re.compile(
+    r"^\s*(?:sudo\s+)?(?:python[\d.]*|ipython|node|irb|psql|mysql|sqlite3|"
+    r"redis-cli|mongo(?:sh)?|ghci|lua|R|julia|bc|ftp|sftp)"
+    r"(?:\s+(?!-[ce]\b)[^\s|;&<>]+)*\s*$")
 
 
 def _deepen_history(name: str) -> None:

@@ -322,14 +322,25 @@ def stop_auto(parent_id: int) -> int:
             if (c.get("task") or {}).get("state") == QUEUED:
                 _set_task(c, state=STOPPED, ended=time.time())
                 stopped += 1
-    for c in kids:
-        if (c.get("task") or {}).get("state") == RUNNING:
-            try:
-                chat_session_stop(c["id"])
-                stopped += 1
-            except Exception as exc:  # noqa: BLE001 — the chat's own Stop goes on
-                _log.warning("side task %s not stopped: %s", c["id"], exc)
-    return stopped
+    running = [c for c in kids if (c.get("task") or {}).get("state") == RUNNING]
+
+    def _stop_one(cid: int) -> None:
+        try:
+            chat_session_stop(cid)
+        except Exception as exc:  # noqa: BLE001 — the chat's own Stop goes on
+            _log.warning("side task %s not stopped: %s", cid, exc)
+
+    # Each child's Stop waits out its own command's grace period; one at a
+    # time that held the parent's Stop response N x (grace + kill). They are
+    # stopped side by side, still before this returns.
+    threads = [threading.Thread(target=_stop_one, args=(c["id"],),
+                                name=f"side-stop-{c['id']}", daemon=True)
+               for c in running]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+    return stopped + len(running)
 
 
 # ── reporting back ───────────────────────────────────────────────────────────

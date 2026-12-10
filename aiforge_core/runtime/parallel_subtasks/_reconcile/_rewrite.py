@@ -119,6 +119,11 @@ def _apply_one_patch(cwd: str, rel: str, seg: str, failures: list) -> str | None
     content = _patched_content(orig, seg, rel, failures)
     if content == orig:
         return None
+    if orig.strip() and not content.strip():
+        # An empty file passes the syntax gate (a new __init__.py is valid);
+        # a patch that empties a real file is a lost file, not an edit.
+        failures.append((rel, "patch would empty the file"))
+        return None
     if not _syntax_ok(rel, content):
         failures.append((rel, "syntax broke after patch"))
         return None

@@ -380,6 +380,10 @@ def _await_runner_end(q, seen: dict, timeout_s: float) -> bool:
         if item is None:
             seen["end"] = True
             return True
+        # Keep what the runner reports while it winds down (a subtask's final
+        # status, the files it wrote): the caller forwards these so the panel
+        # and the saved steps show the real end states.
+        seen.setdefault("late", []).append(item)
 
 
 def _drain_run(q, session_id, subs: list, cwd: str, cancelled,
@@ -494,7 +498,9 @@ def stream_parallel_team(prompt: str, cwd: str, subtasks: list[dict] | None = No
 
     if cancelled():
         wait_s = _stop_wait_s()
-        if not _await_runner_end(q, seen, wait_s):
+        ended = _await_runner_end(q, seen, wait_s)
+        yield from seen.pop("late", [])
+        if not ended:
             yield {"type": "message", "text":
                    f"**Stopped** — the subtasks were still winding down after "
                    f"{wait_s:.0f}s; whatever they finish is committed in the "

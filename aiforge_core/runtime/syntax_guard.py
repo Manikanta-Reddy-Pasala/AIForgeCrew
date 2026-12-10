@@ -19,6 +19,7 @@ as PASS; only true SYNTAX errors fail. The real cross-file build runs post-merge
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -149,6 +150,7 @@ _BRACE_EXTS = frozenset((
     ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".cs", ".java", ".kt",
     ".kts", ".scala", ".groovy", ".gradle", ".go", ".rs", ".swift", ".dart",
     ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".php",
+    ".vue", ".svelte", ".css", ".scss", ".less",
 ))
 
 
@@ -156,13 +158,25 @@ def _fallback_syntax_check(path, content):
     """Brace-balance truncation heuristic (+ a Java/Kotlin python-kwargs sniff)
     for brace languages with no installed syntax checker; anything else
     passes. Returns (ok, error_msg)."""
-    if os.path.splitext(str(path))[1].lower() not in _BRACE_EXTS:
+    ext = os.path.splitext(str(path))[1].lower()
+    json_err = None
+    if ext == ".json":
+        # Strict JSON parses → fine. tsconfig/.vscode files are JSONC
+        # (comments, trailing commas) and fail json.loads while valid, so a
+        # parse failure is refused only when the braces are ALSO unbalanced
+        # (the cut-off draft this guard exists for).
+        try:
+            json.loads(content)
+            return True, ""
+        except ValueError as exc:
+            json_err = f"json syntax: {exc}"
+    elif ext not in _BRACE_EXTS:
         return True, ""
     for opener, closer in _PAIRS:
         n_open = content.count(opener)
         n_close = content.count(closer)
         if n_open != n_close:
-            return False, f"unbalanced {opener}{closer} ({n_open} vs {n_close})"
+            return False, json_err or f"unbalanced {opener}{closer} ({n_open} vs {n_close})"
 
     if path.endswith((".java", ".kt")) and _python_kwargs_call(content):
         return False, "java/kotlin: looks like Python-style kwargs in call"
