@@ -388,6 +388,12 @@ def _deadline_guard(st, n):
                            f"turn by {int(st.turn_budget_s)}s "
                            f"({st.extensions_used}/{st.ext_budget})"}
         else:
+            from aiforge_core.runtime import chat_keep_going
+            if chat_keep_going.may_restart(st):  # "Keep going": start over, do not stop
+                st.turn_deadline = time.monotonic() + st.turn_budget_s
+                yield from chat_keep_going.fresh_start(
+                    st, "used its time budget without new progress")
+                return None
             from ._best_state import restore_if_worse
             yield from restore_if_worse(st)
             _fire_stop("deadline", st.cwd)
