@@ -108,7 +108,12 @@ def fire(job: dict, *, now: datetime | None = None) -> bool:
         log.info("jobs.fire slot already claimed job=%s — skipping (no double-fire)",
                  job["id"])
         return False
-    fresh = store.get(job["id"]) or job
+    fresh = dict(store.get(job["id"]) or job)
+    # The claim took over the row's run token. When a previous run of this job
+    # is still live, an overlap skip hands that token back (see
+    # _skip_overlap) so the live run keeps its claim and records its outcome.
+    fresh["_prior_run_token"] = (job.get("run_token")
+                                 if job.get("run_status") == "running" else None)
     return _dispatch(fresh)
 
 
@@ -284,6 +289,58 @@ def _bind_stop(job_id):
         return ev
 
 
+def _mark_running(job_id) -> bool:
+    """Reserve the job for one in-process worker. False when a previous run
+    of it is still going (scripts and agents alike)."""
+    with _RUNNING_LOCK:
+        if job_id in _RUNNING:
+            return False
+        _RUNNING.add(job_id)
+        return True
+
+
+def _release(job_id, ev=None, pids=()) -> None:
+    """A worker's cleanup: drop ONLY its own stop Event and process groups.
+    Popping by job id alone let a finishing run remove a later run's handles,
+    so a stop could no longer reach the later run."""
+    with _RUNNING_LOCK:
+        _RUNNING.discard(job_id)
+        if ev is None or _STOP.get(job_id) is ev:
+            _STOP.pop(job_id, None)
+        procs = _PROCS.get(job_id)
+        if procs is not None:
+            procs.difference_update(int(p) for p in pids)
+            if not procs:
+                _PROCS.pop(job_id, None)
+
+
+def _skip_overlap(job: dict, what: str) -> None:
+    """This firing found the previous run still going. Its slot is already
+    consumed, so it is skipped (and said so on the job) rather than queued —
+    and the live run gets its claim back, so it still records its outcome and
+    a restart does not start it a second time."""
+    log.info("jobs.%s skipped job=%s: previous run still running", what,
+             job["id"])
+    try:
+        store.update(job["id"], last_error="skipped: the previous run was "
+                                           "still running at this firing")
+        from aiforge_core.jobs import run_log
+        run_log.record(job["id"], ok=False,
+                       note="skipped: the previous run was still running")
+    except Exception:  # noqa: BLE001
+        pass
+    prior = job.get("_prior_run_token")
+    try:
+        if prior and job.get("run_token"):
+            store.update_if_token(job["id"], job["run_token"], run_token=prior,
+                                  run_status="running")
+        else:
+            # The slot was claimed, but no worker is going to clear it.
+            store.clear_run(job["id"], job.get("run_token"))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _claim_still_held(job: dict) -> bool:
     """False when request_stop already dropped this claimed slot.
 
@@ -355,10 +412,18 @@ def _fire_script(job: dict) -> bool:
 
     from aiforge_core.jobs import scripts
     path = job.get("script_path") or ""
+    # A slow run must not overlap its own next firing: two copies of the same
+    # script would run at once, and the first to finish would drop the
+    # other's stop handles.
+    if not _mark_running(job["id"]):
+        _skip_overlap(job, "fire_script")
+        return False
     ev = _bind_stop(job["id"])
+    own_pids: set = set()
 
     def _run() -> None:
         def _on_start(proc) -> None:
+            own_pids.add(int(proc.pid))
             _remember_proc(job["id"], proc.pid)
             try:
                 # start_new_session: pid is the process group.
@@ -371,8 +436,7 @@ def _fire_script(job: dict) -> bool:
                 proc_signals.stop_group(proc.pid, pause_s=0.0)
 
         if ev.is_set() or not _claim_still_held(job):
-            with _RUNNING_LOCK:
-                _STOP.pop(job["id"], None)
+            _release(job["id"], ev, own_pids)
             store.clear_run(job["id"], job.get("run_token"))
             return
         try:
@@ -401,16 +465,13 @@ def _fire_script(job: dict) -> bool:
             first = (tail or err).splitlines()[0][:160]
             post(job, f"Scheduled “{job.get('name')}” failed: {first}")
         finally:
-            with _RUNNING_LOCK:
-                _STOP.pop(job["id"], None)
-                _PROCS.pop(job["id"], None)
+            _release(job["id"], ev, own_pids)
             store.clear_run(job["id"], job.get("run_token"))
 
     try:
         _t.Thread(target=_run, name=f"jobs-script-{job['id']}", daemon=True).start()
     except Exception:  # noqa: BLE001
-        with _RUNNING_LOCK:
-            _STOP.pop(job["id"], None)
+        _release(job["id"], ev)
         raise
     return True
 
@@ -543,9 +604,7 @@ def _fire_agent(job: dict) -> bool:
         from aiforge_core.runtime import chat_cancel
         if ev.is_set() or not _claim_still_held(job):
             _disarm_agent_session(sid, job["id"], owned_token)
-            with _RUNNING_LOCK:
-                _RUNNING.discard(job["id"])
-                _STOP.pop(job["id"], None)
+            _release(job["id"], ev)
             store.clear_run(job["id"], job.get("run_token"))
             return
         try:
@@ -557,43 +616,21 @@ def _fire_agent(job: dict) -> bool:
         finally:
             bind_stop_event(None)
             _disarm_agent_session(sid, job["id"], owned_token)
-            with _RUNNING_LOCK:
-                _RUNNING.discard(job["id"])
-                _STOP.pop(job["id"], None)
+            _release(job["id"], ev)
             store.clear_run(job["id"], job.get("run_token"))
 
     # A slow run must not overlap its own next firing: both would work in the
     # same job workspace. This firing's slot is already consumed, so it is
     # skipped (and said so on the job) rather than queued.
-    with _RUNNING_LOCK:
-        if job["id"] in _RUNNING:
-            busy = True
-        else:
-            busy = False
-            _RUNNING.add(job["id"])
-    if busy:
-        log.info("jobs.fire_agent skipped job=%s: previous run still running",
-                 job["id"])
-        try:
-            store.update(job["id"], last_error="skipped: the previous run was "
-                                               "still running at this firing")
-            from aiforge_core.jobs import run_log
-            run_log.record(job["id"], ok=False, note="skipped: the previous run was still running")
-        except Exception:  # noqa: BLE001
-            pass
-        # The slot was claimed, but no worker is going to clear it. Leaving
-        # the row in-flight would make the next startup run it again on top
-        # of the one that is still going.
-        store.clear_run(job["id"], job.get("run_token"))
+    if not _mark_running(job["id"]):
+        _skip_overlap(job, "fire_agent")
         return False
     ev = _bind_stop(job["id"])
     sid, owned_token = _arm_agent_session(job)
     try:
         _t.Thread(target=_run, name=f"jobs-agent-{job['id']}", daemon=True).start()
     except Exception:  # noqa: BLE001 — a thread that never started is not running
-        with _RUNNING_LOCK:
-            _RUNNING.discard(job["id"])
-            _STOP.pop(job["id"], None)
+        _release(job["id"], ev)
         _disarm_agent_session(sid, job["id"], owned_token)
         raise
     return True
@@ -653,9 +690,7 @@ def _watch_live_script(job: dict, ev, pid: int) -> None:
                 break
             time.sleep(0.5)
     finally:
-        with _RUNNING_LOCK:
-            _STOP.pop(job["id"], None)
-            _PROCS.pop(job["id"], None)
+        _release(job["id"], ev, (pid,))
         if _claim_still_held(job):
             _log_run(job, ok=None, note="outcome unknown: the script outlived a restart")
         store.clear_run(job["id"], job.get("run_token"))
@@ -689,6 +724,7 @@ def resume_inflight() -> int:
                     won = False
                 if not won:
                     continue
+                _mark_running(job["id"])   # no second copy while it lives
                 ev = _bind_stop(job["id"])
                 _remember_proc(job["id"], int(pid))
                 threading.Thread(
