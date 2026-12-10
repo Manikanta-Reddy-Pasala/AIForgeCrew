@@ -494,6 +494,11 @@ def _bg_running(session_id: int) -> int:
         return 0
 
 
+def _late_event(text: str) -> dict:
+    from aiforge_core.runtime import chat_steer
+    return chat_steer.reply_event(text, chat_steer.LATE_AUTOSENT)
+
+
 @router.post("/api/chat/sessions/{session_id}/side",
              responses={404: {"description": "Not found"}})
 def chat_side_message(session_id: int, body: _SideBody) -> dict:
@@ -534,6 +539,17 @@ def chat_side_message(session_id: int, body: _SideBody) -> dict:
             res["where"] = chat_status.waiting_on(run) if run is not None else ""
         if res.get("queued") or not res.get("unsupported"):
             return {"action": "steer", **res}
+        from aiforge_core.runtime import chat_interject, chat_late_steers
+        if chat_interject.run_ended(session_id) and chat_late_steers.enabled():
+            # The run stopped reading messages a moment ago (it is saving its
+            # answer): the message starts the next turn, not a side task.
+            import threading
+            threading.Thread(target=chat_late_steers.deliver,
+                             args=(session_id, [body.content]),
+                             name="chat-late-message", daemon=True).start()
+            chat_runs.note(session_id, _late_event(body.content))
+            return {"action": "steer", "queued": True, "session_id": session_id,
+                    "late": True}
         # This run cannot be steered (best-of-N): the message still deserves
         # an answer, so it runs beside it.
     task = create(session_id, body.content, body.mode)

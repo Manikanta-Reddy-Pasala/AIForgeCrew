@@ -199,6 +199,7 @@ def test_an_unsteerable_run_gets_a_task_instead_of_a_lost_message(env):
     pid = env.parent()                                   # not marked steerable
     from aiforge_core.runtime import chat_interject
     chat_interject.clear(pid)          # (ids repeat across tests: no stale mark)
+    chat_interject.set_steerable(pid, False)       # e.g. best-of-N
     r = env.client.post(f"/api/chat/sessions/{pid}/side",
                         json={"content": "also handle the empty list case"})
     assert r.json()["action"] == "task"

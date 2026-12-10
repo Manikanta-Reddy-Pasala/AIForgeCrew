@@ -123,6 +123,8 @@ TEAM_REPLY = ("Passed to the agent that is working now; it applies to the rest "
 #: The run ended before any step could read the message.
 LATE_REPLY = ("This message arrived as the run was ending and was not read. "
               "Send it again: it starts a new turn.")
+LATE_AUTOSENT = ("This message arrived as the run was ending — it starts the "
+                 "next turn now.")
 
 
 def applied_event(text: str) -> dict:
@@ -136,4 +138,4 @@ def applied_event(text: str) -> dict:
 __all__ = ["SYSTEM_NOTES", "user_guidance", "reject_directive",
            "steer_directive", "steer_block", "reject_note",
            "steer_event", "applied_event", "reply_event", "TEAM_REPLY",
-           "LATE_REPLY"]
+           "LATE_REPLY", "LATE_AUTOSENT"]

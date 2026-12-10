@@ -623,3 +623,20 @@ def _register_wake() -> None:
 
 
 _register_wake()
+
+
+def _start_late_turn(session_id: int, text: str, mode: str) -> None:
+    """A message typed while the last run was ending (runtime/chat_late_steers):
+    it starts the next turn exactly as if it had been sent then, with the
+    chat's Keep going setting."""
+    from aiforge_core.runtime import chat_keep_going
+    body = _SessionMsgBody(content=text, mode=mode, persist=chat_keep_going.on(session_id))
+    _message_turn(session_id, body)
+
+
+def _register_late() -> None:
+    from aiforge_core.runtime import chat_late_steers
+    chat_late_steers.set_starter(_start_late_turn)
+
+
+_register_late()

@@ -40,6 +40,9 @@ _APPLIED: dict[int, list[str]] = {}
 # /steer endpoint reports it unsupported instead of falsely claiming
 # "queued". Marked by the message handler per run.
 _STEERABLE: set[int] = set()
+# Sessions whose steerable run has ended (``clear``) and no new one has
+# started: a message refused there arrived late, it is not a best-of-N run.
+_ENDED: set[int] = set()
 
 
 def set_steerable(session_id: int, on: bool) -> None:
@@ -49,8 +52,10 @@ def set_steerable(session_id: int, on: bool) -> None:
     with _LOCK:
         if on:
             _STEERABLE.add(session_id)
+            _ENDED.discard(session_id)
         else:
             _STEERABLE.discard(session_id)
+            _ENDED.discard(session_id)        # a run that never reads steers
             _GOAL_READERS.discard(session_id)
             _GOALS.pop(session_id, None)      # no run reads them now
 
@@ -213,8 +218,19 @@ def clear(session_id: int) -> None:
         _QUEUES.pop(session_id, None)
         _GOALS.pop(session_id, None)
         _GOAL_READERS.discard(session_id)
+        if session_id in _STEERABLE:
+            _ENDED.add(session_id)
         _STEERABLE.discard(session_id)
         _APPLIED.pop(session_id, None)
+
+
+def run_ended(session_id: int) -> bool:
+    """True when the session's steerable run has just ended (a steer refused
+    now came too late, rather than to a run that never reads steers)."""
+    if session_id is None:
+        return False
+    with _LOCK:
+        return session_id in _ENDED
 
 
 def mark_applied(session_id: int, texts: list[str]) -> None:

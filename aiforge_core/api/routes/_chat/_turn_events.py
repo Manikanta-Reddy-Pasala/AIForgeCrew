@@ -281,7 +281,12 @@ def _keep_side_replies(session_id, steps: list, cancelled) -> None:
         late = [] if cancelled else [
             t for k, t in chat_interject.drain_items(session_id) if k != "reject"]
         if late:
-            ev = chat_steer.reply_event(late, chat_steer.LATE_REPLY)
+            # Not read by any step: it starts the next turn on its own once
+            # this run has finished (runtime/chat_late_steers).
+            from aiforge_core.runtime import chat_late_steers
+            said = (chat_steer.LATE_AUTOSENT if chat_late_steers.keep(session_id, late)
+                    else chat_steer.LATE_REPLY)
+            ev = chat_steer.reply_event(late, said)
             steps.append(ev)
             chat_runs.publish(session_id, ev)     # a no-op once the run is done
     except Exception as exc:  # noqa: BLE001 — never blocks saving the turn

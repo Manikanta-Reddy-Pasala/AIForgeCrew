@@ -202,15 +202,19 @@ def test_a_note_is_shown_live_and_kept_for_the_saved_turn():
     assert chat_runs.note(sid, ev) is False          # no run: nothing to show
 
 
-def test_a_message_that_arrived_too_late_is_said_so():
+def test_a_message_that_arrived_too_late_is_said_so(monkeypatch):
     from aiforge_core.api.routes._chat._turn_events import _keep_side_replies
+    from aiforge_core.runtime import chat_late_steers
+    monkeypatch.setattr(chat_late_steers, "_starter", lambda *a: None)
     sid = 771_107
     chat_interject.set_steerable(sid, True)
     chat_interject.push(sid, "one more thing")
     steps: list = []
     _keep_side_replies(sid, steps, cancelled=False)
+    # it starts the next turn on its own (runtime/chat_late_steers)
     assert steps == [chat_steer.reply_event(["one more thing"],
-                                            chat_steer.LATE_REPLY)]
+                                            chat_steer.LATE_AUTOSENT)]
+    assert chat_late_steers._KEPT.pop(sid) == ["one more thing"]
     chat_interject.clear(sid)
 
 
