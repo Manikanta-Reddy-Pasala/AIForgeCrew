@@ -74,11 +74,28 @@ def may_restart(st) -> bool:
     return not limit or time.monotonic() - getattr(st, "persist_t0", time.monotonic()) < limit
 
 
+def _tried(st) -> str:
+    """The approaches that already failed this turn, so the next attempt is
+    told plainly what not to repeat (the handoff can be condensed away)."""
+    items = [str(x).strip() for x in (getattr(st, "failed_approaches", None) or [])
+             if str(x).strip()]
+    if not items:
+        return ""
+    return " (already tried and failed: " + "; ".join(i[:160] for i in items[-8:]) + ")"
+
+
 def fresh_start(st, why: str):
     """Start the work over from a fresh context instead of stopping: the
     goal, the board and a handoff of what is known and what failed. The
     best tested code is put back first when the code now tests worse."""
     st.persist_used = getattr(st, "persist_used", 0) + 1
+    try:   # before the restart drops the transcript the attempt is read from
+        from aiforge_core.runtime import handoff
+        attempt = handoff.last_attempt(getattr(st, "convo", []) or [])
+        handoff.record_failed(st, f"{attempt} ({why.rstrip('.')})" if attempt
+                              else why.rstrip("."))
+    except Exception:  # noqa: BLE001
+        pass
     try:
         from aiforge_core.runtime.chat_agent._turn._best_state import restore_if_worse
         yield from restore_if_worse(st)
@@ -97,10 +114,17 @@ def fresh_start(st, why: str):
     st.time_warned = False
     st.half_checked = False
     st.deadline_final = None
+    # A new attempt gets the full set of finish send-backs: with them spent,
+    # its first unfinished answer would end it straight away.
+    for name in ("done_check_nudges", "contract_nudges"):
+        setattr(st, name, 0)
+        setattr(st, name + "_total", 0)
+    st.finish_sb = 0
     note = ("[keep going — not the user] The previous attempt " + why.rstrip(".") +
-            ". The task is not done and this chat is set to keep going: work on the goal "
-            "again with a DIFFERENT approach than what the handoff says failed. Re-check "
-            "the code on disk first, then continue.")
+            ". The task is not done and this chat is set to keep going: do NOT stop, "
+            "summarise or ask to stop. Solve it with a DIFFERENT idea than every approach "
+            "listed as failed" + _tried(st) + ". Re-check the code on disk first, pick "
+            "the new approach, say it in one line, then carry it out.")
     last = st.convo[-1] if st.convo else None
     if isinstance(last, dict) and last.get("role") == "user" and isinstance(last.get("content"), str):
         st.convo[-1] = {**last, "content": last["content"] + "\n\n" + note}

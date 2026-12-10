@@ -279,6 +279,16 @@ def _step_prologue(st, n, _cwd, role, complete_fn, session_id, builder):
                    "text": "↺ the context kept filling up — carrying on from a "
                            "fresh one with a summary of the work so far"}
     if getattr(st, "ctx_stop", False):
+        from aiforge_core.runtime import chat_keep_going
+        if chat_keep_going.may_restart(st):
+            # "Keep going": another fresh context with the handoff, and a
+            # smaller-steps approach, instead of stopping.
+            yield from chat_keep_going.fresh_start(
+                st, "kept filling the context (work in smaller steps: read only the "
+                    "lines you need, run narrower commands)")
+            st.ctx_stop = False
+            st.shrinks = []
+    if getattr(st, "ctx_stop", False):
         # Shrunk again and again within a few steps: the work does not fit
         # the model's context the way it is going. Stop clearly rather than
         # loop; what is on disk stays, and "continue" picks it up.

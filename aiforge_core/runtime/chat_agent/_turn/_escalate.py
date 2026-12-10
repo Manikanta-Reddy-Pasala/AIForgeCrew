@@ -157,6 +157,13 @@ def escalate(st, why: str):
     pol = Policy.load()
     limit = pol.stuck_escalations
     wrapping = bool(limit) and n > limit
+    from aiforge_core.runtime import chat_keep_going
+    if wrapping and chat_keep_going.may_restart(st):
+        # "Keep going": never ask the model to summarise and stop — that
+        # summary was accepted as the answer and the turn ended before the
+        # ladder's fresh start. Hand straight to the fresh start instead.
+        _remember_failure(st, why)
+        return "wrap_up"
     if wrapping:
         st.wrapping_up = True         # "what is done, what remains" is the answer now
     _remember_failure(st, why)

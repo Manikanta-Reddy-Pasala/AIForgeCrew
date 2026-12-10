@@ -372,9 +372,20 @@ def gate(st, step, builder=None, strict_finish=False):
                    earlier=_earlier_request(st, goal))
     st.done_check_unfinished = said == "unfinished"
     st.done_check_said = said
-    if said != "unfinished" or not _budget_left(st, "done_check_nudges", _SEND_BACKS,
-                                                   per_turn=_SEND_BACKS_TOTAL):
+    if said != "unfinished":
         return None
+    if not _budget_left(st, "done_check_nudges", _SEND_BACKS, per_turn=_SEND_BACKS_TOTAL):
+        # Send-backs spent. "Keep going": the same context keeps ending on an
+        # unfinished answer, so start over with a different approach instead
+        # of handing the unfinished reply to the user.
+        from aiforge_core.runtime import chat_keep_going
+        if not chat_keep_going.may_restart(st):
+            return None
+        st.done_check_unfinished = False
+        yield {"type": "thought", "text": text}
+        yield from chat_keep_going.fresh_start(
+            st, "kept ending with the request still unfinished")
+        return "continue"
     st.done_check_unfinished = False          # sent back: the next reply is judged anew
     yield {"type": "thought", "text": text}
     yield {"type": "thought", "role": "system",

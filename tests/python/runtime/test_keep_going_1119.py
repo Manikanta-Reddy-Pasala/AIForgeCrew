@@ -28,7 +28,7 @@ def test_fresh_start_resets_the_stuck_state_and_tells_the_model(monkeypatch):
     st = _st()
     ev = list(kg.fresh_start(st, "got stuck"))
     assert st.persist_used == 1 and st.stuck_escalations == 0 and st.wrapping_up is False
-    assert "keep going" in st.convo[-1]["content"] and "DIFFERENT approach" in st.convo[-1]["content"]
+    assert "keep going" in st.convo[-1]["content"] and "DIFFERENT idea" in st.convo[-1]["content"]
     assert any("fresh start 1/" in e["text"] for e in ev)
 
 
