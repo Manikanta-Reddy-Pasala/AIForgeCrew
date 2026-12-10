@@ -58,13 +58,13 @@ from ._workspace import (
 )
 
 
-def _clarify_parked(ticket) -> bool:
+def _clarify_parked(ticket, lost=None) -> bool:
     """Interactive (chat) runs may pause to ask clarifying questions before any
     pipeline work. Static tickets skip this entirely. True when it parked the
-    ticket awaiting the user's answer."""
+    ticket awaiting the user's answer (or the claim was lost meanwhile)."""
     try:
         from ..clarify import maybe_clarify
-        return bool(maybe_clarify(ticket))
+        return bool(maybe_clarify(ticket, lost=lost))
     except Exception as exc:  # noqa: BLE001
         log.debug("clarify gate skipped: %s", exc)
         return False
@@ -229,7 +229,16 @@ def _arm_deploy_env(ticket) -> None:
     os.environ.pop("AIFORGE_DEPLOY_TARGET", None)
 
 
-def _run_ticket(ticket, _worktree: str) -> None:
+def _claim_lost(lost) -> bool:
+    """True when this run's claim was lost (the ticket was cancelled, re-queued
+    or taken over mid-run): its outcome is no longer this run's to write."""
+    try:
+        return bool(lost is not None and lost.is_set())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _run_ticket(ticket, _worktree: str, lost=None) -> None:
     """The pipeline run and everything that follows from its verdict."""
     memory_md = memory_block.fetch(ticket)
     # Enhancer + Validator run as proper ADK LlmAgents inside the pipeline (see
@@ -260,6 +269,13 @@ def _run_ticket(ticket, _worktree: str) -> None:
     # Capture the Feedback rationale BEFORE any mutation so an operator scanning
     # ticket_events sees both the verdict and the convergence reason.
     _record_verdict_event(ticket.id, v.outcome, v.reason)
+    if _claim_lost(lost):
+        # The ticket was cancelled / re-queued / taken over while the pipeline
+        # ran: a PR and a final status from this stale run would overwrite the
+        # operator's decision (or race the new run). Leave both alone.
+        log.info("ticket=%s claim lost during the run — no PR, status left "
+                 "as is (verdict=%s)", ticket.identifier, v.outcome)
+        return
 
     # PR gate: anything that ISN'T an explicit scope_violation is eligible.
     # `commit_push_open_pr` itself short-circuits on a clean tree, so verdict=
@@ -321,13 +337,13 @@ def _process_one_ticket() -> bool:
     # The claim is renewed for as long as this run lives, so no reaper can
     # requeue it mid-run; siblings sharing the root's worktree take turns.
     root = _root_identifier(ticket)
-    with hold_claim(ticket.id), worktree_lock(root) as held:
+    with hold_claim(ticket.id) as lost, worktree_lock(root) as held:
         if not held:
             log.info("ticket=%s deferred: worktree %s is in use by another run",
                      ticket.identifier, root)
             defer(ticket.id, reason=f"worktree {root} in use by another run")
             return True
-        _run_claimed_ticket(ticket)
+        _run_claimed_ticket(ticket, lost=lost)
     return True
 
 
@@ -373,16 +389,21 @@ def _run_workflow_ticket(ticket) -> None:
                               role="workflow", metadata_patch=patch)
 
 
-def _run_claimed_ticket(ticket) -> None:
+def _run_claimed_ticket(ticket, lost=None) -> None:
     """Everything after the claim, inside ONE try: a failure in workspace setup
     or preparation used to escape it and strand the ticket in_progress until
-    the lease lapsed — and then loop back through a reclaim."""
+    the lease lapsed — and then loop back through a reclaim.
+
+    ``lost`` is hold_claim's claim-lost event: once set, the ticket is someone
+    else's (cancelled, re-queued, taken over) and this run writes no PR and no
+    final status."""
     prior_env = None
+    worktree = None
     try:
         if getattr(ticket, "route", "code") == "workflow":
             _run_workflow_ticket(ticket)       # deterministic: no brief, no repo
             return
-        if _clarify_parked(ticket):
+        if _clarify_parked(ticket, lost):
             return
         _probe_local_lm(ticket)
         _route_project(ticket)
@@ -392,7 +413,7 @@ def _run_claimed_ticket(ticket) -> None:
                                       metadata_patch=_no_repo_metadata(ticket))
             return
         _prepare_worktree(ticket, worktree)
-        _run_ticket(ticket, worktree)
+        _run_ticket(ticket, worktree, lost)
     except Exception as exc:  # noqa: BLE001 — a ticket must never kill the runner
         _log_run_failure(ticket, exc)
         if _wait_was_cancelled(exc):
@@ -402,10 +423,16 @@ def _run_claimed_ticket(ticket) -> None:
             log.info("ticket=%s: model wait cancelled (%s) — status left as is",
                      ticket.identifier, exc)
             return
-        # A workflow ticket never had a worktree: the rescue would resolve the
-        # runner's DEFAULT repo and commit + push whatever sat uncommitted there.
+        if _claim_lost(lost):
+            log.info("ticket=%s claim lost — failure not recorded, status left "
+                     "as is", ticket.identifier)
+            return
+        # Rescue only work done in THIS ticket's worktree. A workflow ticket,
+        # or a run that failed before its worktree was set up, has none: the
+        # rescue would resolve the runner's DEFAULT repo and commit + push
+        # whatever sat uncommitted there.
         rescue_meta = ({} if getattr(ticket, "route", "code") == "workflow"
-                       else _rescue_partial_work(ticket))
+                       or not worktree else _rescue_partial_work(ticket))
         try:
             tickets_mod.update_status(
                 ticket.id, "blocked", role="adk_runner",

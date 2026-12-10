@@ -562,7 +562,7 @@ def test_preparing_the_worktree_runs_every_step(monkeypatch):
 def test_a_failing_media_persist_never_breaks_the_loop(monkeypatch):
     monkeypatch.setattr(orc, "_materialize_attachments_in_worktree", lambda t, w: None)
     monkeypatch.setattr(orc, "_persist_ticket_media",
-                        lambda t: (_ for _ in ()).throw(RuntimeError("no store")))
+                        lambda t, **k: (_ for _ in ()).throw(RuntimeError("no store")))
     monkeypatch.setattr(orc, "_write_spec_scaffold", lambda t, w: None)
     monkeypatch.setattr(orc, "_ingest_ticket_external_refs", lambda t: None)
     orc._prepare_worktree(_ticket(), "/wt")
@@ -650,14 +650,14 @@ def test_a_crashing_probe_is_swallowed(monkeypatch):
 
 def test_an_interactive_ticket_can_park_for_an_answer(monkeypatch):
     import aiforge_core.runtime.clarify as cl
-    monkeypatch.setattr(cl, "maybe_clarify", lambda t: True)
+    monkeypatch.setattr(cl, "maybe_clarify", lambda t, **k: True)
     assert orc._clarify_parked(_ticket()) is True
 
 
 def test_a_broken_clarify_gate_never_parks(monkeypatch):
     import aiforge_core.runtime.clarify as cl
     monkeypatch.setattr(cl, "maybe_clarify",
-                        lambda t: (_ for _ in ()).throw(RuntimeError("no store")))
+                        lambda t, **k: (_ for _ in ()).throw(RuntimeError("no store")))
     assert orc._clarify_parked(_ticket()) is False
 
 
@@ -673,14 +673,14 @@ def loop(monkeypatch):
     monkeypatch.setattr(orc.tickets_mod, "update_status",
                         lambda tid, status, role=None, metadata_patch=None:
                         state["statuses"].append((status, metadata_patch)))
-    monkeypatch.setattr(orc, "_clarify_parked", lambda t: state["parked"])
+    monkeypatch.setattr(orc, "_clarify_parked", lambda t, *a: state["parked"])
     monkeypatch.setattr(orc, "_probe_local_lm", lambda t: None)
     monkeypatch.setattr(orc, "_setup_ticket_workspace",
                         lambda t: (state["worktree"], {"env": "prior"}))
     monkeypatch.setattr(orc, "_restore_env", lambda env: state.setdefault("restored", env))
     monkeypatch.setattr(orc, "_prepare_worktree", lambda t, w: None)
     monkeypatch.setattr(orc, "_run_ticket",
-                        lambda t, w: state["ran"].append(t.identifier))
+                        lambda t, w, *a: state["ran"].append(t.identifier))
     monkeypatch.setattr(orc, "set_force_provider",
                         lambda p: state.setdefault("forced", []).append(p))
     return state
@@ -715,7 +715,7 @@ def test_a_ticket_with_no_target_repo_is_blocked(loop):
 def test_a_crashed_run_rescues_its_partial_work(loop, monkeypatch):
     """The Doer may have written real files before the orchestrator stalled."""
     monkeypatch.setattr(orc, "_run_ticket",
-                        lambda t, w: (_ for _ in ()).throw(RuntimeError("adk died")))
+                        lambda t, w, *a: (_ for _ in ()).throw(RuntimeError("adk died")))
     monkeypatch.setattr(orc, "_rescue_partial_work",
                         lambda t: {"pr_url": "https://github.com/o/r/pull/9"})
     assert orc._process_one_ticket() is True
@@ -727,7 +727,7 @@ def test_a_crashed_run_rescues_its_partial_work(loop, monkeypatch):
 
 def test_a_failed_status_write_still_restores_the_environment(loop, monkeypatch):
     monkeypatch.setattr(orc, "_run_ticket",
-                        lambda t, w: (_ for _ in ()).throw(RuntimeError("boom")))
+                        lambda t, w, *a: (_ for _ in ()).throw(RuntimeError("boom")))
     monkeypatch.setattr(orc, "_rescue_partial_work", lambda t: {})
     monkeypatch.setattr(orc.tickets_mod, "update_status",
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("db")))
