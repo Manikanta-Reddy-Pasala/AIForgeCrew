@@ -57,7 +57,11 @@ def allowed(name: str, args: dict) -> bool:
         return False
     if name in BATCHABLE_READS or name in _EXTRA_READS:
         return True
-    return name == "run_command" and _readonly_command(args.get("cmd") or args.get("command"))
+    if name != "run_command" or not isinstance(args, dict):
+        return False
+    # every spelling the call carries must be read-only, not just the first
+    cmds = [args[k] for k in ("cmd", "command") if args.get(k) not in (None, "")]
+    return bool(cmds) and all(_readonly_command(c) for c in cmds)
 
 
 def _call_of(item) -> "tuple[str, object]":
@@ -143,6 +147,9 @@ def _t_batch_tools(args: dict, cwd: str) -> dict:
     if isinstance(args, dict) and args.get("_ref_error"):
         # a queued call whose $N reference could not be filled (_turn/_tool_batch)
         return {"ok": False, "error": f"batch reference failed: {args['_ref_error']}"}
+    if isinstance(args, dict) and args.get("_refused"):
+        # a queued call that failed the read-only check after $N substitution
+        return {"ok": False, "error": f"batch call refused: {args['_refused']}"}
     calls, err = plan(args if isinstance(args, dict) else {})
     if err:
         return {"ok": False, "error": err,

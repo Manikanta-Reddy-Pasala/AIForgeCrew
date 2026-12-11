@@ -86,7 +86,7 @@ def on_pop(st, text):
     number = tb["numbers"].pop(0)
     tb["current"] = number
     from .._prompt import _parse
-    from .._tools._batch_tools import RefError, has_refs, substitute
+    from .._tools._batch_tools import RefError, allowed, has_refs, substitute
     step = _parse(text)
     args = step.get("args") if isinstance(step.get("args"), dict) else {}
     if step.get("kind") != "action" or not has_refs(args):
@@ -97,6 +97,14 @@ def on_pop(st, text):
     except RefError as exc:
         return _action_text("batch_tools", {"_ref_error": f"call {number} "
                                             f"({step.get('tool')}): {exc}"})
+    # The batch was checked read-only BEFORE its references were filled; a
+    # value from an earlier result (file text, a grep hit) can turn a
+    # read-only command into something else, so check the filled call again.
+    if not allowed(step.get("tool") or "", filled):
+        return _action_text("batch_tools", {"_refused": (
+            f"call {number} ({step.get('tool')}) is no longer read-only once its "
+            "$N references are filled in, so it was not run. Call it on its own "
+            "if you still need it.")})
     return _action_text(step["tool"], filled)
 
 

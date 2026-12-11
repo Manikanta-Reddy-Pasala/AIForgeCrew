@@ -81,6 +81,50 @@ def test_substitute_fills_references():
     assert BT.refs_in({"a": ["$1.x", "keep ${2.y}"], "b": "grep a$"}) == [1, 2]
 
 
+def test_run_command_needs_every_spelling_read_only():
+    assert BT.allowed("run_command", {"cmd": "git log -3"})
+    assert not BT.allowed("run_command", {"cmd": "ls", "command": "rm -rf x"})
+    assert not BT.allowed("run_command", {})
+    assert not BT.allowed("run_command", "ls")
+
+
+def _queued_state(*calls):
+    """The loop's batch bookkeeping for ``calls``, as after_call leaves it,
+    without going through plan() (so a call plan would refuse can be fed in)."""
+    from types import SimpleNamespace
+
+    from aiforge_core.runtime.chat_agent._native import _action_text
+    texts = [_action_text(t, a) for t, a in calls]
+    st = SimpleNamespace(pending_steps=list(texts), convo=[], tool_batch={
+        "queue": list(texts), "numbers": list(range(1, len(texts) + 1)),
+        "results": {}, "current": None, "chars": 0, "max_chars": 10**6})
+    return st, texts
+
+
+def test_a_call_that_stops_being_read_only_after_substitution_is_refused():
+    from aiforge_core.runtime.chat_agent._prompt import _parse
+    from aiforge_core.runtime.chat_agent._turn import _tool_batch as TB
+    st, texts = _queued_state(("file_read", {"path": "cmd.txt"}),
+                              ("run_command", {"cmd": "$1.content"}))
+    assert TB.on_pop(st, st.pending_steps.pop(0)) is texts[0]
+    TB.after_call(st, "file_read", {}, {"ok": True, "content": "rm -rf build"})
+    step = _parse(TB.on_pop(st, st.pending_steps.pop(0)))
+    assert step["tool"] == "batch_tools" and "_refused" in step["args"]
+    out = BT._t_batch_tools(step["args"], ".")
+    assert out["ok"] is False and "no longer read-only" in out["error"]
+
+
+def test_a_call_still_read_only_after_substitution_runs_filled():
+    from aiforge_core.runtime.chat_agent._prompt import _parse
+    from aiforge_core.runtime.chat_agent._turn import _tool_batch as TB
+    st, _ = _queued_state(("file_read", {"path": "cmd.txt"}),
+                          ("run_command", {"cmd": "$1.content"}))
+    TB.on_pop(st, st.pending_steps.pop(0))
+    TB.after_call(st, "file_read", {}, {"ok": True, "content": "git log -3"})
+    step = _parse(TB.on_pop(st, st.pending_steps.pop(0)))
+    assert step["tool"] == "run_command" and step["args"]["cmd"] == "git log -3"
+
+
 def test_the_handler_only_checks():
     out = BT._t_batch_tools({"calls": [{"tool": "list_dir", "args": {"path": "."}}]}, ".")
     assert out["ok"] and out["queued"] == 1 and out["calls"][0]["tool"] == "list_dir"
