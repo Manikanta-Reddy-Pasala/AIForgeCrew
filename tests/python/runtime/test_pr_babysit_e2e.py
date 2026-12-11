@@ -82,6 +82,8 @@ class GitHubServer:
             f"{R}/pulls/7/comments": self.inline,
             f"{R}/commits/{self.sha}/check-runs": {"check_runs": self.runs.get(self.sha, [])},
             f"{R}/commits/{self.sha}/status": {"statuses": []},
+            # "rev" is an org MEMBER with write on the repo
+            f"{R}/collaborators/rev/permission": {"permission": "write"},
         }
         for jid, text in self.logs.items():
             routes[f"{R}/actions/jobs/{jid}/logs"] = text

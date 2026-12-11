@@ -41,7 +41,7 @@ def _pr(**kw):
 
 
 R = "repos/acme/widgets"
-M = {"author_association": "MEMBER"}
+M = {"author_association": "COLLABORATOR"}
 
 
 def _gh(pr=None, reviews=None, **extra):
@@ -349,9 +349,70 @@ def test_github_untrusted_comments_are_ignored(no_allowlist):
                {"id": 21, "user": {"login": "m"}, "body": "fine",
                 "state": "COMMENTED", "author_association": "MEMBER"}]
     fake = _gh(reviews=reviews, **{f"{R}/issues/7/comments": issue,
-                                   f"{R}/pulls/7/comments": inline})
+                                   f"{R}/pulls/7/comments": inline,
+                                   f"{R}/collaborators/m/permission": {"permission": "write"}})
     keys = [c["key"] for c in F.GitHubForge(GH, runner=fake).comments()]
     assert keys == ["issue:1", "inline:11", "review:21"]
+
+
+def test_github_org_member_needs_write_on_the_repo(no_allowlist):
+    """MEMBER = member of the org, not a repo writer: checked per login, once
+    per forge instance (one pass); a failed lookup is untrusted."""
+    mem = {"author_association": "MEMBER"}
+    issue = [{"id": 1, "user": {"login": "w"}, "body": "a", **mem},
+             {"id": 2, "user": {"login": "r"}, "body": "b", **mem},
+             {"id": 3, "user": {"login": "gone"}, "body": "c", **mem},
+             {"id": 4, "user": {"login": "w"}, "body": "d", **mem},
+             {"id": 5, "user": {"login": "adm"}, "body": "e", **mem},
+             {"id": 6, "user": {"login": "own"}, "body": "f",
+              "author_association": "OWNER"}]
+    fake = _gh(**{f"{R}/issues/7/comments": issue,
+                  f"{R}/collaborators/w/permission": {"permission": "write"},
+                  f"{R}/collaborators/r/permission": {"permission": "read"},
+                  f"{R}/collaborators/adm/permission": {"permission": "admin"}})
+    forge = F.GitHubForge(GH, runner=fake)
+    assert [c["key"] for c in forge.comments()] == ["issue:1", "issue:4", "issue:5",
+                                                    "issue:6"]
+    forge.comments()
+    lookups = [c[-1] for c in fake.calls if c[-1].endswith("/permission")]
+    assert lookups == [f"{R}/collaborators/w/permission",
+                       f"{R}/collaborators/r/permission",
+                       f"{R}/collaborators/gone/permission",
+                       f"{R}/collaborators/adm/permission"]      # cached per login
+    # a new forge (the next pass) asks again
+    F.GitHubForge(GH, runner=fake).comments()
+    assert len([c for c in fake.calls if c[-1].endswith("/permission")]) == 8
+
+
+def test_github_member_approval_needs_write(no_allowlist):
+    reviews = [{"user": {"login": "r"}, "state": "APPROVED",
+                "author_association": "MEMBER"}]
+    fake = _gh(reviews=reviews,
+               **{f"{R}/collaborators/r/permission": {"permission": "triage"}})
+    assert F.GitHubForge(GH, runner=fake).state()["approved"] is False
+    fake.routes[f"{R}/collaborators/r/permission"] = {"permission": "maintain"}
+    assert F.GitHubForge(GH, runner=fake).state()["approved"] is True
+
+
+def test_untrusted_comments_are_logged_once(no_allowlist, caplog):
+    import logging
+    F._IGNORED_SEEN.clear()
+    issue = [{"id": 901, "user": {"login": "x"}, "body": "a",
+              "author_association": "NONE"}]
+    fake = _gh(**{f"{R}/issues/7/comments": issue})
+    with caplog.at_level(logging.DEBUG, logger="aiforge.pr_babysit"):
+        for _ in range(3):
+            F.GitHubForge(GH, runner=fake).comments()
+    hits = [r for r in caplog.records if "untrusted author" in r.getMessage()]
+    assert [r.levelno for r in hits] == [logging.INFO, logging.DEBUG, logging.DEBUG]
+
+
+def test_ignored_log_set_is_bounded(monkeypatch):
+    monkeypatch.setattr(F, "_IGNORED_CAP", 5)
+    F._IGNORED_SEEN.clear()
+    for i in range(12):
+        F._log_ignored(f"k{i}", "x")
+    assert len(F._IGNORED_SEEN) <= 5
 
 
 def test_github_allowlist_env_adds_authors(monkeypatch):

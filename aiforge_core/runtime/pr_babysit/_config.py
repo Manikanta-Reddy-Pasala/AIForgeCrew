@@ -65,8 +65,8 @@ def max_errors() -> int:
 def allowed_authors() -> "frozenset[str]":
     """AIFORGE_PR_BABYSIT_ALLOWED_AUTHORS (comma list, default empty): extra
     forge usernames whose PR comments the babysitter acts on, on top of the
-    forge's own trusted roles (GitHub owner/member/collaborator, GitLab
-    developer and above). Compared case-insensitively, a leading ``@`` ignored."""
+    forge's own trusted roles (GitHub owner/collaborator, or an org member
+    with write on the repo; GitLab developer and above). Compared case-insensitively, a leading ``@`` ignored."""
     raw = os.environ.get("AIFORGE_PR_BABYSIT_ALLOWED_AUTHORS", "")
     return frozenset(a.strip().lstrip("@").lower() for a in raw.split(",")
                      if a.strip().lstrip("@"))

@@ -27,6 +27,7 @@ import logging
 import re
 import shutil
 import subprocess
+import threading
 import urllib.parse
 from typing import Callable
 
@@ -50,19 +51,35 @@ _GH_GREEN = {"success", "neutral", "skipped"}
 # Who may steer a fix run. A PR comment becomes part of an agent prompt that
 # commits and pushes, so only people who could push themselves count:
 # GitHub ``author_association`` (present on issue comments, review comments
-# and reviews) and GitLab project access level >= Developer (30).
-_GH_TRUSTED = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+# and reviews) and GitLab project access level >= Developer (30). GitHub
+# ``MEMBER`` only means "member of the org", not "may write to this repo", so
+# a MEMBER is checked against the repo permission API.
+_GH_TRUSTED = frozenset({"OWNER", "COLLABORATOR"})
+_GH_CHECK_PERMISSION = frozenset({"MEMBER"})
+_GH_WRITE_PERMISSIONS = frozenset({"admin", "maintain", "write"})
 _GL_MIN_ACCESS = 30
+
+# Untrusted comments are seen again on every pass: say so once per process.
+_IGNORED_CAP = 10_000
+_IGNORED_SEEN: "set[str]" = set()
+_IGNORED_LOCK = threading.Lock()
+
+
+def _log_ignored(key: str, msg: str, *args) -> None:
+    """INFO the first time this process ignores ``key``, DEBUG after that.
+    The seen-set is bounded: when full it is cleared (a repeat line, never
+    unbounded memory)."""
+    with _IGNORED_LOCK:
+        first = key not in _IGNORED_SEEN
+        if first:
+            if len(_IGNORED_SEEN) >= _IGNORED_CAP:
+                _IGNORED_SEEN.clear()
+            _IGNORED_SEEN.add(key)
+    log.log(logging.INFO if first else logging.DEBUG, msg, *args)
 
 
 def _allowlisted(login: str) -> bool:
     return bool(login) and login.lstrip("@").lower() in _config.allowed_authors()
-
-
-def _trusted_github(item: dict) -> bool:
-    login = ((item.get("user") or {}).get("login") or "")
-    return (str(item.get("author_association") or "").upper() in _GH_TRUSTED
-            or _allowlisted(login))
 
 
 def is_own_comment(body: str) -> bool:
@@ -137,6 +154,7 @@ class GitHubForge:
         self.host, self.owner, self.repo, self.num = (
             m.group(1), m.group(2), m.group(3), m.group(4))
         self._run = runner or _gh_default_runner
+        self._can_write: dict = {}   # login -> may write? (one lookup per pass)
 
     # ── transport ─────────────────────────────────────────────────────
     def _api(self, path: str, *, method: str = "GET", fields: dict | None = None,
@@ -162,6 +180,23 @@ class GitHubForge:
     def _base(self) -> str:
         return f"repos/{self.owner}/{self.repo}"
 
+    def _trusted(self, item: dict) -> bool:
+        """OWNER / COLLABORATOR or the env allowlist; a MEMBER (org member)
+        only with admin/maintain/write on this repo. A failed lookup is
+        untrusted."""
+        login = ((item.get("user") or {}).get("login") or "")
+        assoc = str(item.get("author_association") or "").upper()
+        if assoc in _GH_TRUSTED or _allowlisted(login):
+            return True
+        if assoc not in _GH_CHECK_PERMISSION or not login:
+            return False
+        if login not in self._can_write:
+            body, _ = self._api(f"{self._base}/collaborators/"
+                                f"{urllib.parse.quote(login, safe='')}/permission")
+            perm = body.get("permission") if isinstance(body, dict) else None
+            self._can_write[login] = str(perm or "").lower() in _GH_WRITE_PERMISSIONS
+        return self._can_write[login]
+
     # ── reads ─────────────────────────────────────────────────────────
     def state(self) -> dict:
         pr, err = self._api(f"{self._base}/pulls/{self.num}")
@@ -183,7 +218,7 @@ class GitHubForge:
         latest: dict = {}
         for r in reviews if isinstance(reviews, list) else []:
             who = ((r.get("user") or {}).get("login") or "")
-            if not _trusted_github(r):
+            if not self._trusted(r):
                 continue
             if r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
                 latest[who] = r.get("state")
@@ -238,17 +273,20 @@ class GitHubForge:
         issue, _ = self._api(f"{self._base}/issues/{self.num}/comments",
                              paginate=True)
         for c in issue if isinstance(issue, list) else []:
-            out.append(_gh_comment("issue", c))
+            out.append(self._comment("issue", c))
         inline, _ = self._api(f"{self._base}/pulls/{self.num}/comments",
                               paginate=True)
         for c in inline if isinstance(inline, list) else []:
-            out.append(_gh_comment("inline", c))
+            out.append(self._comment("inline", c))
         reviews, _ = self._api(f"{self._base}/pulls/{self.num}/reviews",
                                paginate=True)
         for r in reviews if isinstance(reviews, list) else []:
             if (r.get("body") or "").strip():
-                out.append(_gh_comment("review", r))
+                out.append(self._comment("review", r))
         return [c for c in out if c is not None]
+
+    def _comment(self, kind: str, c: dict) -> "dict | None":
+        return _gh_comment(kind, c, self._trusted)
 
     def commits_between(self, a: str, b: str) -> list[str]:
         if not a or not b or a == b:
@@ -286,15 +324,16 @@ class GitHubForge:
             return {"merged": False, "reason": str(exc)[:200]}
 
 
-def _gh_comment(kind: str, c: dict) -> "dict | None":
+def _gh_comment(kind: str, c: dict, trusted: Callable[[dict], bool]) -> "dict | None":
     user = c.get("user") or {}
     body = c.get("body") or ""
     if user.get("type") == "Bot" or is_own_comment(body):
         return None
-    if not _trusted_github(c):
-        log.info("babysit: ignoring %s comment %s from untrusted author %r "
-                 "(association %s)", kind, c.get("id"), user.get("login"),
-                 c.get("author_association"))
+    if not trusted(c):
+        _log_ignored(f"github:{kind}:{c.get('id')}",
+                     "babysit: ignoring %s comment %s from untrusted author %r "
+                     "(association %s)", kind, c.get("id"), user.get("login"),
+                     c.get("author_association"))
         return None
     return {"key": f"{kind}:{c.get('id')}", "kind": kind, "id": c.get("id"),
             "author": user.get("login") or "?", "body": body,
@@ -443,8 +482,9 @@ class GitLabForge:
                 if author.get("bot"):
                     continue
                 if not self._trusted(author):
-                    log.info("babysit: ignoring note %s from untrusted author %r",
-                             n.get("id"), author.get("username"))
+                    _log_ignored(f"gitlab:{self.host}:note:{n.get('id')}",
+                                 "babysit: ignoring note %s from untrusted author %r",
+                                 n.get("id"), author.get("username"))
                     continue
                 pos = n.get("position") or {}
                 out.append({"key": f"note:{n.get('id')}", "kind": "note",
