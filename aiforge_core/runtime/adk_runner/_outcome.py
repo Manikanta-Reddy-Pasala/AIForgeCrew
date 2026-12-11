@@ -125,6 +125,16 @@ def _auto_merge(ticket, pr_url: str, pr_meta: dict) -> None:
         log.warning("auto-merge failed: %s", exc)
 
 
+def _babysit_holds_merge(ticket) -> bool:
+    """A PR babysitter follow-up run never merges on its own: whether the PR
+    merges is the babysitter's call (AIFORGE_PR_BABYSIT_AUTO_MERGE)."""
+    try:
+        from aiforge_core.runtime import pr_babysit
+        return pr_babysit.holds_merge(ticket)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _live_verify(ticket, pr_meta: dict, v: _Verdict) -> dict | None:
     """Runs HERE (post-PR) so its deploy recipe has a real PR_URL to merge +
     roll out before testing. Only when the PR actually opened and the verdict is
@@ -146,7 +156,8 @@ def _live_verify(ticket, pr_meta: dict, v: _Verdict) -> dict | None:
         log.warning("ticket=%s live_verifier ok=false: %s",
                     ticket.identifier, rationale[:200])
     elif lv.get("ok") is True and os.environ.get(
-            "AIFORGE_AUTO_MERGE_ON_VALIDATE", "1") in {"1", "true"}:
+            "AIFORGE_AUTO_MERGE_ON_VALIDATE", "1") in {"1", "true"} \
+            and not _babysit_holds_merge(ticket):
         _auto_merge(ticket, pr_meta["pr_url"], pr_meta)
     return lv
 

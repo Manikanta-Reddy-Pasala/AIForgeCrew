@@ -50,6 +50,10 @@ from .tickets_rows import (  # noqa: F401  # re-exported
 router = APIRouter()
 # Endpoints that live in tickets_control.py, served on this router.
 router.include_router(_tickets_control_router)
+# PR babysitter state + "check now" (routes/pr_babysit.py).
+from .pr_babysit import router as _pr_babysit_router  # noqa: E402
+
+router.include_router(_pr_babysit_router)
 
 _af_log = logging.getLogger("aiforge")
 

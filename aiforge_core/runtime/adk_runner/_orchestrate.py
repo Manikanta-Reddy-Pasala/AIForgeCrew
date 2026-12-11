@@ -287,13 +287,28 @@ def _run_ticket(ticket, _worktree: str, lost=None) -> None:
     _apply_pr_demotions(ticket, v, pr_meta)
     lv = _live_verify(ticket, pr_meta, v)
 
-    tickets_mod.update_status(
-        ticket.id, v.status, role="adk_runner",
-        metadata_patch=_status_metadata(state, v, pr_meta, _grade_ci(pr_meta),
-                                        _review_pr_meta(ticket, pr_meta),
-                                        _validator_out(state), lv))
-    log.info("ticket=%s status=%s verdict=%s", ticket.identifier, v.status,
+    patch = _status_metadata(state, v, pr_meta, _grade_ci(pr_meta),
+                             _review_pr_meta(ticket, pr_meta),
+                             _validator_out(state), lv)
+    status, patch = _babysit_after_run(ticket, v.status, pr_meta, patch)
+    tickets_mod.update_status(ticket.id, status, role="adk_runner",
+                              metadata_patch=patch)
+    log.info("ticket=%s status=%s verdict=%s", ticket.identifier, status,
              v.outcome)
+
+
+def _babysit_after_run(ticket, status: str, pr_meta: dict,
+                       patch: dict) -> "tuple[str, dict]":
+    """A PR that the babysitter will watch keeps the ticket in_review until it
+    is green + approved (runtime/pr_babysit). Soft: any failure leaves the
+    run's own status."""
+    try:
+        from aiforge_core.runtime import pr_babysit
+        return pr_babysit.after_run(ticket, status, pr_meta, patch)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("ticket=%s babysit registration failed: %s",
+                    ticket.identifier, exc)
+        return status, patch
 
 
 def _rescue_partial_work(ticket) -> dict:

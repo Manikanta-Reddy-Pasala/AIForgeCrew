@@ -198,7 +198,7 @@ def _worktree_timeout() -> int:
 
 
 def _create_worktree(repo_dir: str, repo_name: str, branch: str,
-                     worktree_path: str) -> bool:
+                     worktree_path: str, base: "str | None" = None) -> bool:
     """Add the worktree at ``worktree_path``. False when it could not be made.
 
     The add is BOUNDED: a stale index.lock or a hung FS would otherwise hang the
@@ -208,7 +208,7 @@ def _create_worktree(repo_dir: str, repo_name: str, branch: str,
     """
     os.makedirs(os.path.dirname(worktree_path), exist_ok=True)
     _fetch_origin(repo_dir)
-    base = f"origin/{_detect_default_branch(repo_dir)}"
+    base = base or f"origin/{_detect_default_branch(repo_dir)}"
     timeout = _worktree_timeout()
     try:
         proc = subprocess.run(
@@ -227,7 +227,7 @@ def _create_worktree(repo_dir: str, repo_name: str, branch: str,
 
 
 def _reset_reused_worktree(repo_dir: str, repo_name: str, branch: str,
-                           worktree_path: str) -> None:
+                           worktree_path: str, base: "str | None" = None) -> None:
     """This worktree already exists from a prior run (a child ticket sharing
     parent_ident, or a re-run of this ticket). Without a reset it keeps the
     prior task's uncommitted files AND any commits ahead of base, so this ticket
@@ -241,7 +241,7 @@ def _reset_reused_worktree(repo_dir: str, repo_name: str, branch: str,
     if os.environ.get("AIFORGE_WORKTREE_REUSE_RESET", "1") in ("0", "false"):
         return
     _fetch_origin(repo_dir)
-    base = f"origin/{_detect_default_branch(repo_dir)}"
+    base = base or f"origin/{_detect_default_branch(repo_dir)}"
     for cmd in (["git", "checkout", "-B", branch, base],
                 ["git", "reset", "--hard", base],
                 ["git", "clean", "-fd"]):
@@ -272,6 +272,38 @@ def _persist_branch(ticket, branch: str) -> None:
                     ticket.identifier, exc)
 
 
+def _pr_head_base(repo_dir: str, ticket) -> "str | None":
+    """A PR follow-up run (the babysitter's ``metadata.babysit_fix``) starts
+    from the OPEN PR's head, not from the default branch: resetting to base
+    would drop the PR's commits and the push would rewrite the PR. None when
+    this is not a follow-up run or the PR branch is not on origin."""
+    fix = (getattr(ticket, "metadata", None) or {}).get("babysit_fix")
+    if not isinstance(fix, dict) or not fix.get("head_branch"):
+        return None
+    _fetch_origin(repo_dir)
+    ref = f"origin/{fix['head_branch']}"
+    probe = subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref],
+                           cwd=repo_dir, check=False, capture_output=True)
+    if probe.returncode != 0:
+        log.warning("worktree.pr-head missing %s — falling back to base", ref)
+        return None
+    return ref
+
+
+def worktree_path_for(ticket) -> "str | None":
+    """The ticket's existing worktree path, or None. No side effects: never
+    creates, fetches or resets anything."""
+    try:
+        root = _root_ticket(ticket)
+        repo_dir = _repo_dir_for(ticket, root)
+    except Exception:  # noqa: BLE001
+        return None
+    if not repo_dir:
+        return None
+    path = os.path.join(repo_dir, ".aiforge-worktrees", root.identifier)
+    return path if os.path.isdir(path) else None
+
+
 def ensure_branch_and_worktree(ticket) -> str | None:
     """Return absolute worktree path or ``None`` when no target repo."""
     root = _root_ticket(ticket)
@@ -285,12 +317,16 @@ def ensure_branch_and_worktree(ticket) -> str | None:
         return None
 
     worktree_path = os.path.join(repo_dir, ".aiforge-worktrees", root.identifier)
+    pr_base = _pr_head_base(repo_dir, ticket)
+    # The old call shape unless this is a PR follow-up run, so the default path
+    # (and every test double of these helpers) is unchanged.
+    extra = {"base": pr_base} if pr_base else {}
     if os.path.isdir(worktree_path):
-        _reset_reused_worktree(repo_dir, repo_name, branch, worktree_path)
-    elif not _create_worktree(repo_dir, repo_name, branch, worktree_path):
+        _reset_reused_worktree(repo_dir, repo_name, branch, worktree_path, **extra)
+    elif not _create_worktree(repo_dir, repo_name, branch, worktree_path, **extra):
         return None
     _persist_branch(ticket, branch)
     return worktree_path
 
 
-__all__ = ["ensure_branch_and_worktree", "resolve_repo_dir"]
+__all__ = ["ensure_branch_and_worktree", "resolve_repo_dir", "worktree_path_for"]

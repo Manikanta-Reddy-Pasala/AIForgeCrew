@@ -237,12 +237,38 @@ def run() -> dict:
         "--limit", "30",
     ]) or []
     tally = {"new_tickets": 0, "lightweight_replies": 0}
+    babysat = _babysat_keys()
+    skipped = 0
     for pr in prs:
+        if _pr_key(pr) in babysat:
+            # The PR babysitter (runtime/pr_babysit) already turns this PR's
+            # comments into fix runs on its own ticket — a second follow-up
+            # ticket per comment would do the same work twice.
+            skipped += 1
+            continue
         _process_pr_comments(pr, seen, tally)
     _save_state(seen)
-    return {"ok": True, "tickets_created": tally["new_tickets"],
-            "lightweight_replies": tally["lightweight_replies"],
-            "prs_scanned": len(prs)}
+    out = {"ok": True, "tickets_created": tally["new_tickets"],
+           "lightweight_replies": tally["lightweight_replies"],
+           "prs_scanned": len(prs)}
+    if skipped:
+        out["prs_babysat"] = skipped
+    return out
+
+
+def _pr_key(pr: dict) -> str:
+    owner = (pr.get("headRepositoryOwner") or {}).get("login") or ""
+    repo = (pr.get("headRepository") or {}).get("name") or ""
+    return f"{owner}/{repo}#{pr.get('number')}"
+
+
+def _babysat_keys() -> set:
+    """PRs the babysitter watches (empty when it is off or unreachable)."""
+    try:
+        from aiforge_core.runtime import pr_babysit
+        return pr_babysit.tracked_pr_keys()
+    except Exception:  # noqa: BLE001
+        return set()
 
 
 def main() -> int:

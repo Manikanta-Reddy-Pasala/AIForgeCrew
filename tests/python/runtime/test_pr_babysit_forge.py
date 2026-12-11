@@ -1,0 +1,325 @@
+"""The forge adapters normalise GitHub (gh CLI) and GitLab (REST v4) to the
+same shapes. Transport is faked: no network, no gh binary."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from aiforge_core.runtime.pr_babysit import _forge as F
+
+GH = "https://github.com/acme/widgets/pull/7"
+GL = "https://gitlab.example.com/grp/sub/proj/-/merge_requests/3"
+GL_BASE = "/projects/grp%2Fsub%2Fproj/merge_requests/3"
+GL_PROJ = "/projects/grp%2Fsub%2Fproj"
+
+
+class FakeGh:
+    """Answers ``gh api <path>`` from a dict; records writes."""
+
+    def __init__(self, routes: dict):
+        self.routes = routes
+        self.calls: list = []
+
+    def __call__(self, args):
+        self.calls.append(args)
+        path = args[-1]
+        if "-X" in args:
+            return 0, json.dumps({"id": 1}), ""
+        if path not in self.routes:
+            return 1, "", f"HTTP 404 {path}"
+        val = self.routes[path]
+        return 0, val if isinstance(val, str) else json.dumps(val), ""
+
+
+def _pr(**kw):
+    base = {"state": "open", "merged": False, "mergeable": True,
+            "mergeable_state": "clean", "head": {"sha": "abc", "ref": "aiforge/AF-1"},
+            "base": {"ref": "main"}}
+    base.update(kw)
+    return base
+
+
+R = "repos/acme/widgets"
+
+
+def _gh(pr=None, reviews=None, **extra):
+    routes = {f"{R}/pulls/7": pr or _pr(), f"{R}/pulls/7/reviews": reviews or []}
+    routes.update(extra)
+    return FakeGh(routes)
+
+
+# ─── url handling ────────────────────────────────────────────────────────
+
+def test_url_kinds_and_keys():
+    assert F.forge_kind(GH) == "github" and F.pr_key(GH) == "acme/widgets#7"
+    assert F.forge_kind(GL) == "gitlab" and F.pr_key(GL) == "grp/sub/proj!3"
+    assert F.forge_kind("https://example.com/x") == "" and F.pr_key("") == ""
+    assert F.forge_for("nope") is None
+
+
+def test_enterprise_host_is_passed_to_gh():
+    fake = FakeGh({"repos/o/r/pulls/1": _pr(), "repos/o/r/pulls/1/reviews": []})
+    F.GitHubForge("https://ghe.corp/o/r/pull/1", runner=fake).state()
+    assert ["--hostname", "ghe.corp"] == fake.calls[0][1:3]
+
+
+# ─── GitHub ──────────────────────────────────────────────────────────────
+
+def test_github_open_pr_state():
+    st = F.GitHubForge(GH, runner=_gh()).state()
+    assert st == {"ok": True, "state": "open", "head_sha": "abc",
+                  "head_branch": "aiforge/AF-1", "base_branch": "main",
+                  "conflict": False, "approved": False, "changes_requested": False}
+
+
+@pytest.mark.parametrize("pr,want", [
+    (_pr(merged=True, state="closed"), "merged"),
+    (_pr(state="closed"), "closed"),
+])
+def test_github_merged_and_closed(pr, want):
+    assert F.GitHubForge(GH, runner=_gh(pr)).state()["state"] == want
+
+
+@pytest.mark.parametrize("pr,want", [
+    (_pr(mergeable=False, mergeable_state="dirty"), True),
+    (_pr(mergeable=None, mergeable_state="unknown"), None),
+    (_pr(mergeable=True, mergeable_state="blocked"), False),
+])
+def test_github_conflict(pr, want):
+    assert F.GitHubForge(GH, runner=_gh(pr)).state()["conflict"] is want
+
+
+def test_github_latest_review_per_person_decides_approval():
+    reviews = [{"user": {"login": "a"}, "state": "CHANGES_REQUESTED"},
+               {"user": {"login": "a"}, "state": "APPROVED"},
+               {"user": {"login": "b"}, "state": "COMMENTED"}]
+    st = F.GitHubForge(GH, runner=_gh(reviews=reviews)).state()
+    assert st["approved"] is True and st["changes_requested"] is False
+    reviews.append({"user": {"login": "b"}, "state": "CHANGES_REQUESTED"})
+    st = F.GitHubForge(GH, runner=_gh(reviews=reviews)).state()
+    assert st["approved"] is False and st["changes_requested"] is True
+
+
+def test_github_read_failure_is_soft():
+    st = F.GitHubForge(GH, runner=FakeGh({})).state()
+    assert st["ok"] is False and "404" in st["error"]
+
+
+def test_github_checks_red_names_the_failing_jobs():
+    runs = {"check_runs": [
+        {"id": 1, "name": "lint", "status": "completed", "conclusion": "success"},
+        {"id": 2, "name": "tests", "status": "completed", "conclusion": "failure",
+         "details_url": "https://ci/2"}]}
+    fake = _gh(**{f"{R}/commits/abc/check-runs": runs,
+                  f"{R}/commits/abc/status": {"statuses": []}})
+    ck = F.GitHubForge(GH, runner=fake).checks("abc")
+    assert ck["status"] == "red"
+    assert [(f["key"], f["id"]) for f in ck["failed"]] == [("ci:tests:abc", 2)]
+
+
+@pytest.mark.parametrize("runs,statuses,want", [
+    ([], [], "none"),
+    ([{"name": "a", "status": "in_progress"}], [], "pending"),
+    ([{"name": "a", "status": "completed", "conclusion": "success"}],
+     [{"context": "ci/legacy", "state": "pending"}], "pending"),
+    ([{"name": "a", "status": "completed", "conclusion": "skipped"}],
+     [{"context": "ci/legacy", "state": "success"}], "green"),
+    ([], [{"context": "ci/legacy", "state": "error"}], "red"),
+])
+def test_github_check_aggregation(runs, statuses, want):
+    fake = _gh(**{f"{R}/commits/abc/check-runs": {"check_runs": runs},
+                  f"{R}/commits/abc/status": {"statuses": statuses}})
+    assert F.GitHubForge(GH, runner=fake).checks("abc")["status"] == want
+
+
+def test_github_job_log_tail_prefers_the_actions_log():
+    fake = _gh(**{f"{R}/actions/jobs/2/logs": "x" * 50 + "\x1b[31mFAILED test_a\x1b[0m"})
+    tail = F.GitHubForge(GH, runner=fake).job_log_tail({"id": 2}, 20)
+    assert tail.endswith("FAILED test_a") and len(tail) <= 20
+
+
+def test_github_job_log_falls_back_to_the_check_output():
+    job = {"id": 9, "raw": {"output": {"title": "Tests", "summary": "2 failed"}}}
+    tail = F.GitHubForge(GH, runner=_gh()).job_log_tail(job, 100)
+    assert "2 failed" in tail
+
+
+def test_github_comments_drop_bots_and_aiforge_posts():
+    issue = [{"id": 1, "user": {"login": "rev"}, "body": "Rename foo"},
+             {"id": 2, "user": {"login": "bot", "type": "Bot"}, "body": "coverage"},
+             {"id": 3, "user": {"login": "me"}, "body": "**aiforge:reviewer** ok"},
+             {"id": 4, "user": {"login": "me"}, "body": "<!-- aiforge:babysit -->\nx"}]
+    inline = [{"id": 10, "user": {"login": "rev"}, "body": "null?", "path": "a.py",
+               "line": 4}]
+    reviews = [{"id": 20, "user": {"login": "rev"}, "body": "",
+                "state": "CHANGES_REQUESTED"},
+               {"id": 21, "user": {"login": "rev"}, "body": "Needs tests",
+                "state": "CHANGES_REQUESTED"}]
+    fake = _gh(reviews=reviews, **{f"{R}/issues/7/comments": issue,
+                                   f"{R}/pulls/7/comments": inline})
+    cs = F.GitHubForge(GH, runner=fake).comments()
+    assert [c["key"] for c in cs] == ["issue:1", "inline:10", "review:21"]
+    assert cs[1]["path"] == "a.py" and cs[1]["line"] == 4
+    assert cs[2]["review_state"] == "CHANGES_REQUESTED"
+
+
+def test_github_paginated_lists_are_joined():
+    fake = _gh(**{f"{R}/issues/7/comments":
+                  '[{"id": 1, "user": {"login": "a"}, "body": "x"}]'
+                  '[{"id": 2, "user": {"login": "b"}, "body": "y"}]'})
+    keys = [c["key"] for c in F.GitHubForge(GH, runner=fake).comments()]
+    assert keys == ["issue:1", "issue:2"]
+
+
+def test_github_reply_on_an_inline_thread_uses_the_replies_endpoint():
+    fake = _gh()
+    g = F.GitHubForge(GH, runner=fake)
+    assert g.reply({"kind": "inline", "id": 10, "author": "rev", "body": "x"}, "done")
+    assert fake.calls[-1][-1] == f"{R}/pulls/7/comments/10/replies"
+    assert g.reply({"kind": "issue", "id": 1, "author": "rev", "body": "Rename foo"},
+                   "done")
+    last = fake.calls[-1]
+    assert last[-1] == f"{R}/issues/7/comments"
+    body = next(a for a in last if a.startswith("body="))
+    assert "@rev: Rename foo" in body and F.MARKER in body
+
+
+def test_github_commits_between():
+    cmp_ = {"commits": [{"sha": "1234567890", "commit": {"message": "fix: a\n\nbody"}}]}
+    fake = _gh(**{f"{R}/compare/abc...def": cmp_})
+    assert F.GitHubForge(GH, runner=fake).commits_between("abc", "def") == [
+        "12345678 fix: a"]
+    assert F.GitHubForge(GH, runner=fake).commits_between("abc", "abc") == []
+
+
+def test_github_merge_reuses_git_pr_merge(monkeypatch):
+    from aiforge_core.runtime import git_pr
+    monkeypatch.setattr(git_pr, "merge_pr", lambda url: {"merged": True, "u": url})
+    assert F.GitHubForge(GH, runner=_gh()).merge() == {"merged": True, "u": GH}
+
+
+# ─── GitLab ──────────────────────────────────────────────────────────────
+
+class FakeGl:
+    def __init__(self, routes: dict):
+        self.routes = routes
+        self.calls: list = []
+
+    def __call__(self, method, path, *, params=None, body=None, parse_json=True,
+                 **_kw):
+        self.calls.append((method, path, params, body))
+        if method != "GET":
+            return {"ok": True, "data": {"id": 99}}
+        if path not in self.routes:
+            return {"ok": False, "error": "http 404"}
+        return {"ok": True, "data": self.routes[path]}
+
+
+def _mr(**kw):
+    base = {"state": "opened", "sha": "abc", "source_branch": "feat/x",
+            "target_branch": "main", "has_conflicts": False,
+            "detailed_merge_status": "mergeable",
+            "head_pipeline": {"id": 50, "sha": "abc", "status": "failed"}}
+    base.update(kw)
+    return base
+
+
+def _gl(mr=None, approvals=None, **extra):
+    routes = {GL_BASE: mr or _mr(),
+              f"{GL_BASE}/approvals": approvals or {"approved": False,
+                                                    "approvals_left": 1,
+                                                    "approved_by": []}}
+    routes.update(extra)
+    return FakeGl(routes)
+
+
+def test_gitlab_state():
+    st = F.GitLabForge(GL, request=_gl()).state()
+    assert st == {"ok": True, "state": "open", "head_sha": "abc",
+                  "head_branch": "feat/x", "base_branch": "main",
+                  "conflict": False, "approved": False, "changes_requested": False}
+
+
+@pytest.mark.parametrize("mr,key,want", [
+    (_mr(state="merged"), "state", "merged"),
+    (_mr(state="closed"), "state", "closed"),
+    (_mr(has_conflicts=True), "conflict", True),
+    (_mr(detailed_merge_status="requested_changes"), "changes_requested", True),
+])
+def test_gitlab_state_variants(mr, key, want):
+    assert F.GitLabForge(GL, request=_gl(mr)).state()[key] == want
+
+
+@pytest.mark.parametrize("appr,want", [
+    ({"approved": True, "approvals_left": 0, "approved_by": [{"user": {}}]}, True),
+    # no approval rules: "approved" with nobody approving is not an approval
+    ({"approved": True, "approvals_left": 0, "approved_by": []}, False),
+    ({"approved": False, "approvals_left": 1, "approved_by": [{"user": {}}]}, False),
+])
+def test_gitlab_approval(appr, want):
+    assert F.GitLabForge(GL, request=_gl(approvals=appr)).state()["approved"] is want
+
+
+def test_gitlab_checks_skip_allowed_failures():
+    jobs = [{"id": 1, "name": "lint", "status": "failed", "allow_failure": True},
+            {"id": 2, "name": "test", "status": "failed", "web_url": "w"},
+            {"id": 3, "name": "build", "status": "success"}]
+    g = F.GitLabForge(GL, request=_gl(**{f"{GL_PROJ}/pipelines/50/jobs": jobs}))
+    g.state()
+    ck = g.checks("abc")
+    assert ck["status"] == "red" and [f["key"] for f in ck["failed"]] == ["ci:test:abc"]
+
+
+def test_gitlab_checks_use_the_pipeline_of_the_head_sha():
+    mr = _mr(head_pipeline={"id": 50, "sha": "old", "status": "failed"})
+    pipes = [{"id": 61, "sha": "abc", "status": "running"}]
+    jobs = [{"id": 7, "name": "test", "status": "running"}]
+    g = F.GitLabForge(GL, request=_gl(mr, **{f"{GL_BASE}/pipelines": pipes,
+                                            f"{GL_PROJ}/pipelines/61/jobs": jobs}))
+    g.state()
+    assert g.checks("abc")["status"] == "pending"
+
+
+def test_gitlab_no_pipeline_is_none():
+    g = F.GitLabForge(GL, request=_gl(_mr(head_pipeline=None),
+                                      **{f"{GL_BASE}/pipelines": []}))
+    g.state()
+    assert g.checks("abc")["status"] == "none"
+
+
+def test_gitlab_job_trace_tail():
+    fake = _gl(**{f"{GL_PROJ}/jobs/2/trace": "section_start:1:x\r" + "a" * 30 + "ERR"})
+    tail = F.GitLabForge(GL, request=fake).job_log_tail({"id": 2}, 10)
+    assert tail.endswith("ERR") and "section_start" not in tail
+    assert fake.calls[-1][1] == f"{GL_PROJ}/jobs/2/trace"
+
+
+def test_gitlab_discussions_drop_system_bot_and_own_notes():
+    discs = [{"id": "d1", "notes": [
+        {"id": 1, "body": "added 1 commit", "system": True},
+        {"id": 2, "body": "please fix", "author": {"username": "rev"},
+         "position": {"new_path": "a.py", "new_line": 9}},
+        {"id": 3, "body": "<!-- aiforge:babysit -->\ndone", "author": {"username": "me"}},
+        {"id": 4, "body": "scan", "author": {"username": "b", "bot": True}}]}]
+    cs = F.GitLabForge(GL, request=_gl(**{f"{GL_BASE}/discussions": discs})).comments()
+    assert [(c["key"], c["discussion"], c["path"], c["line"]) for c in cs] == [
+        ("note:2", "d1", "a.py", 9)]
+
+
+def test_gitlab_reply_goes_to_the_discussion():
+    fake = _gl()
+    g = F.GitLabForge(GL, request=fake)
+    assert g.reply({"discussion": "d1", "author": "rev", "body": "x"}, "ok")
+    assert fake.calls[-1][:2] == ("POST", f"{GL_BASE}/discussions/d1/notes")
+    assert g.post_comment("hi")
+    assert fake.calls[-1][:2] == ("POST", f"{GL_BASE}/notes")
+
+
+def test_gitlab_merge_and_compare():
+    fake = _gl(**{f"{GL_PROJ}/repository/compare": {
+        "commits": [{"short_id": "1234abcd", "title": "fix: a"}]}})
+    g = F.GitLabForge(GL, request=fake)
+    assert g.merge() == {"merged": True, "reason": ""}
+    assert fake.calls[-1][:2] == ("PUT", f"{GL_BASE}/merge")
+    assert g.commits_between("a", "b") == ["1234abcd fix: a"]

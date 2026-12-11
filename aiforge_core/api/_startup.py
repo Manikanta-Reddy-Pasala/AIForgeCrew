@@ -205,6 +205,17 @@ def _start_worktree_sweep() -> None:
         logging.getLogger("aiforge").warning("worktree sweep skipped: %s", exc)
 
 
+def _start_pr_babysit() -> None:
+    """PRs/MRs AIForge opened are watched until mergeable: CI failures, review
+    comments and conflicts become fix runs (runtime/pr_babysit).
+    AIFORGE_PR_BABYSIT=0 turns it off."""
+    try:
+        from aiforge_core.runtime import pr_babysit
+        pr_babysit.start()
+    except Exception as exc:  # noqa: BLE001 — never block boot on this
+        logging.getLogger("aiforge").warning("PR babysitter not started: %s", exc)
+
+
 def _start_log_cleanup() -> None:
     """Logs and evidence older than ``log_retention_days`` (default 15) are
     cleaned up now and every six hours (runtime/log_retention)."""

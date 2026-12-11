@@ -28,9 +28,33 @@ def _t_gitlab_comment(args: dict, cwd: str) -> dict:
     return gitlab.gitlab_comment(args, cwd)
 
 
+def _babysit(out: dict, cwd: str, head: str, title: str) -> dict:
+    """A PR/MR this chat opened is handed to the PR babysitter (a tracking
+    ticket; runtime/pr_babysit). Never changes the tool's result except to
+    name that ticket."""
+    if not (isinstance(out, dict) and out.get("ok") and out.get("url")):
+        return out
+    try:
+        from aiforge_core.runtime import chat_cancel, pr_babysit
+        try:
+            sid = chat_cancel.active()
+        except Exception:  # noqa: BLE001
+            sid = None
+        ident = pr_babysit.register_chat_pr(
+            str(out["url"]).strip().splitlines()[-1], cwd=cwd,
+            head_branch=head, title=title, session_id=sid)
+        if ident:
+            out["babysit_ticket"] = ident
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def _t_gitlab_mr_create(args: dict, cwd: str) -> dict:
     from aiforge_core.runtime.tools import gitlab
-    return gitlab.gitlab_mr_create(args, cwd)
+    out = gitlab.gitlab_mr_create(args, cwd)
+    return _babysit(out, cwd, str(args.get("source_branch") or args.get("source") or ""),
+                    str(args.get("title") or ""))
 
 
 def _t_gitlab_mr_comment(args: dict, cwd: str) -> dict:
@@ -89,5 +113,7 @@ def _t_github_pr(args: dict, cwd: str) -> dict:
     out = (p.stdout or "").strip()
     if p.returncode != 0:
         return {"ok": False, "error": (p.stderr or out or "gh failed").strip()[:800]}
-    return {"ok": True, "url": out, "written": {"title": args.get("title"),
-            "base": args.get("base") or "main"}}
+    return _babysit({"ok": True, "url": out,
+                     "written": {"title": args.get("title"),
+                                 "base": args.get("base") or "main"}},
+                    cwd, str(args.get("head") or ""), str(args.get("title") or ""))
