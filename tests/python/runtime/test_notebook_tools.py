@@ -266,6 +266,35 @@ def test_a_failed_write_leaves_no_temp_file(tmp_path, monkeypatch):
     assert [x.name for x in tmp_path.iterdir()] == ["a.ipynb"]
 
 
+def test_new_file_mode_never_touches_the_process_umask(tmp_path, monkeypatch):
+    import os
+
+    def no_umask(*a):
+        raise AssertionError("os.umask must not be called (process-wide race)")
+    monkeypatch.setattr(NB.os, "umask", no_umask)
+    monkeypatch.setattr(NB, "_current_umask", lambda: 0o027)
+    p = tmp_path / "new.ipynb"
+    NB._write(str(p), "{}")
+    assert p.read_text() == "{}"
+    assert oct(os.stat(p).st_mode & 0o777) == "0o640"
+
+
+def test_current_umask_is_read_without_setting_it(monkeypatch):
+    def no_umask(*a):
+        raise AssertionError("os.umask must not be called")
+    monkeypatch.setattr(NB.os, "umask", no_umask)
+    got = NB._current_umask()
+    assert 0 <= got <= 0o777
+    real_open = builtins.open
+
+    def no_proc(path, *a, **kw):
+        if str(path) == "/proc/self/status":
+            raise OSError("no procfs")
+        return real_open(path, *a, **kw)
+    monkeypatch.setattr(builtins, "open", no_proc)
+    assert NB._current_umask() == 0o022
+
+
 def test_run_with_the_real_kernel(tmp_path):
     pytest.importorskip("jupyter_client")
     pytest.importorskip("ipykernel")

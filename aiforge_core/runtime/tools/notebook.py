@@ -535,9 +535,7 @@ def _write(path: str, text: str) -> None:
     try:
         mode = os.stat(path).st_mode & 0o7777
     except OSError:
-        umask = os.umask(0)
-        os.umask(umask)
-        mode = 0o666 & ~umask
+        mode = 0o666 & ~_current_umask()
     fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.",
                                suffix=".aiforge-tmp", dir=folder)
     try:
@@ -551,6 +549,20 @@ def _write(path: str, text: str) -> None:
         except OSError:
             pass
         raise
+
+
+def _current_umask() -> int:
+    """The process umask, read WITHOUT ``os.umask`` (setting it to read it is
+    a process-wide race in a threaded server). Linux exposes it in
+    /proc/self/status; elsewhere assume the common 022."""
+    try:
+        with open("/proc/self/status", encoding="ascii", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("Umask:"):
+                    return int(line.split()[1], 8) & 0o777
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0o022
 
 
 def _digest(path: str) -> "str | None":
