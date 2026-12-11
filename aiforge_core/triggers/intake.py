@@ -201,6 +201,17 @@ def _pr_follow_up(ticket, fresh: list[Trigger]) -> dict:
         return {}
 
 
+def _babysit_lock(ticket_id):
+    """The PR babysitter's per-ticket lock (a no-op when it is unavailable),
+    so a requeue and a running babysit pass never overwrite each other."""
+    try:
+        from aiforge_core.runtime.pr_babysit import ticket_lock
+        return ticket_lock(ticket_id)
+    except Exception:  # noqa: BLE001
+        import contextlib
+        return contextlib.nullcontext()
+
+
 def follow_up(ticket, triggers: list[Trigger],
               issue: "ExternalIssue | None" = None) -> dict:
     """New @mentions on an issue that already has a ticket. ``issue`` fills in
@@ -234,9 +245,12 @@ def follow_up(ticket, triggers: list[Trigger],
             wb.pop(k, None)
         ext["wb"] = wb
         patch = {"external": ext, "awaiting_input": False}
-        patch.update(_pr_follow_up(ticket, fresh))
-        store.update_status(ticket.id, "todo", role="triggers",
-                            metadata_patch=patch)
+        with _babysit_lock(ticket.id):
+            # re-read: a babysit pass may have saved since ``ticket`` was read
+            cur = store.get(ticket.id) or ticket
+            patch.update(_pr_follow_up(cur, fresh))
+            store.update_status(ticket.id, "todo", role="triggers",
+                                metadata_patch=patch)
     else:
         store.patch_fields(ticket.id, metadata_patch={"external": ext})
     return {"action": "requeued" if requeue else "updated",

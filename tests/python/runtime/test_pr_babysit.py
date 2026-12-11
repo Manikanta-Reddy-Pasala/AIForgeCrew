@@ -558,3 +558,90 @@ def test_babysit_routes(store, monkeypatch):
     assert calls == [t.identifier, "X-1", None]
     assert c.post("/api/pr-babysit/check",
                   json={"pr_url": "https://github.com/a/b/pull/1"}).status_code == 404
+
+
+# ─── follow-up requests vs. the watcher ─────────────────────────────────
+
+def test_follow_up_patch_needs_the_babysitter_on(store, monkeypatch):
+    t = _pr_ticket(store)
+    f = FakeForge()
+    assert _watch.follow_up_patch(t, "more", forge_factory=lambda u: f)
+    monkeypatch.setenv("AIFORGE_PR_BABYSIT", "0")
+    assert _watch.follow_up_patch(t, "more", forge_factory=lambda u: f) is None
+
+
+@pytest.mark.parametrize("st", [{"ok": True, "state": "merged"},
+                                {"ok": True, "state": "closed"},
+                                {"ok": False, "error": "404"}])
+def test_follow_up_patch_needs_an_open_pr(store, st):
+    t = _pr_ticket(store)
+    f = FakeForge()
+    f.st = st
+    assert _watch.follow_up_patch(t, "more", forge_factory=lambda u: f) is None
+
+
+def test_follow_up_patch_forge_error_means_plain_requeue(store):
+    t = _pr_ticket(store)
+
+    def boom(url):
+        raise RuntimeError("forge down")
+    assert _watch.follow_up_patch(t, "more", forge_factory=boom) is None
+
+
+def test_every_babysit_write_bumps_rev(store):
+    t = _pr_ticket(store)
+    f = FakeForge()
+    r0 = int(_bs(t).get("rev") or 0)
+    t = _check(store, t, f)
+    assert _bs(t)["rev"] == r0 + 1
+    t = _check(store, t, f)
+    assert _bs(t)["rev"] == r0 + 2
+    patch = _watch.follow_up_patch(t, "more", forge_factory=lambda u: f)
+    assert patch["babysit"]["rev"] == r0 + 3
+
+
+def test_a_requeue_during_a_pass_is_not_overwritten(store):
+    """A follow-up requeue lands while a pass is reading the forge: the pass
+    must not save its stale record/status over it."""
+    t = _pr_ticket(store)
+    f = FakeForge()
+    f.red()                               # this pass would start a CI fix run
+    real_state = f.state
+
+    def state_with_requeue():
+        cur = store.get(t.id)
+        patch = _watch.follow_up_patch(cur, "please also add docs",
+                                       forge_factory=lambda u: FakeForge())
+        store.update_status(t.id, "todo", metadata_patch=patch)
+        return real_state()
+    f.state = state_with_requeue
+    stale = store.get(t.id)
+    pb.check_ticket(stale, _deps(f))
+    got = store.get(t.id)
+    assert got.status == "todo"
+    assert got.metadata["babysit_fix"]["cause"] == "follow_up"
+    assert "please also add docs" in got.metadata["babysit_fix"]["brief"]
+    assert _bs(got)["pending"]["cause"] == "follow_up"
+    assert _bs(got)["attempts"] == 0      # the stale CI fix was not saved
+
+
+def test_a_status_change_during_a_pass_is_not_overwritten(store):
+    t = _pr_ticket(store)
+    f = FakeForge()
+    real_state = f.state
+
+    def state_with_cancel():
+        store.update_status(t.id, "cancelled")
+        return real_state()
+    f.state = state_with_cancel
+    pb.check_ticket(store.get(t.id), _deps(f))
+    got = store.get(t.id)
+    assert got.status == "cancelled"
+    assert _bs(got)["status"] == "watching"   # the next pass stops it cleanly
+    pb.check_ticket(got, _deps(FakeForge()))
+    assert _bs(store.get(t.id))["status"] == "stopped"
+
+
+def test_ticket_lock_is_shared_per_ticket():
+    assert pb.ticket_lock(5) is pb.ticket_lock("5")
+    assert pb.ticket_lock(5) is not pb.ticket_lock(6)

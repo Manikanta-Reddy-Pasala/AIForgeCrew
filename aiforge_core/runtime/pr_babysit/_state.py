@@ -3,6 +3,7 @@ pure helpers that edit it. Pure: no I/O, so the bounds/dedupe rules are
 testable on a dict."""
 from __future__ import annotations
 
+import threading
 from datetime import datetime, timezone
 
 from . import _config
@@ -73,10 +74,38 @@ def mark_handled(bs: dict, keys) -> None:
     bs["handled"] = cur[-_HANDLED_CAP:]
 
 
+def bump_rev(bs: dict, base: "dict | None" = None) -> int:
+    """Every babysit write carries ``rev`` = the record it was based on + 1, so
+    a writer can tell that someone else wrote the record since it read it."""
+    src = bs if base is None else base
+    bs["rev"] = int((src or {}).get("rev") or 0) + 1
+    return bs["rev"]
+
+
+_LOCKS: "dict[str, threading.Lock]" = {}
+_LOCKS_GUARD = threading.Lock()
+_LOCKS_CAP = 10_000
+
+
+def ticket_lock(ticket_id) -> threading.Lock:
+    """One in-process lock per ticket, shared by the babysit tick and the
+    issue-trigger follow-up so their read-check-write steps never interleave."""
+    key = str(ticket_id)
+    with _LOCKS_GUARD:
+        lk = _LOCKS.get(key)
+        if lk is None:
+            if len(_LOCKS) >= _LOCKS_CAP:
+                for k in [k for k, v in _LOCKS.items() if not v.locked()][:_LOCKS_CAP // 2]:
+                    _LOCKS.pop(k, None)
+            lk = _LOCKS[key] = threading.Lock()
+        return lk
+
+
 def attempts_left(bs: dict) -> int:
     cap = int(bs.get("max_attempts") or _config.max_attempts())
     return max(0, cap - int(bs.get("attempts") or 0))
 
 
 __all__ = ["ACTIVE", "TERMINAL", "initial_state", "is_active", "record",
+           "bump_rev", "ticket_lock",
            "handled", "mark_handled", "attempts_left", "now_iso"]

@@ -27,11 +27,13 @@ from ._forge import forge_for
 from ._state import (
     TERMINAL,
     attempts_left,
+    bump_rev,
     handled,
     is_active,
     mark_handled,
     now_iso,
     record,
+    ticket_lock,
 )
 
 log = logging.getLogger("aiforge.pr_babysit")
@@ -64,13 +66,37 @@ class _Outcome:
     event: "str | None" = None
 
 
-def _save(t, out: _Outcome, deps: Deps) -> None:
+def _changed_since(t, cur) -> "str | None":
+    """Why the stored ticket ``cur`` no longer matches the ``t`` this pass
+    started from (None when it still does)."""
+    if cur.status != t.status:
+        return f"ticket status {t.status} -> {cur.status}"
+    was = (t.metadata or {}).get("babysit") or {}
+    now = (cur.metadata or {}).get("babysit") or {}
+    for k in ("rev", "status", "pending"):
+        if was.get(k) != now.get(k):
+            return f"babysit {k} changed"
+    return None
+
+
+def _save(t, out: _Outcome, deps: Deps) -> bool:
+    """Write the pass's result, unless the ticket was written by someone else
+    (a follow-up requeue, a status change) while the pass ran: then the stale
+    record is dropped and the next pass starts from the fresh one."""
     st = deps.st()
-    patch = {"babysit": out.bs, **out.extra}
-    if out.status and out.status != t.status:
-        st.update_status(t.id, out.status, role="pr_babysit", metadata_patch=patch)
-    else:
-        st.patch_fields(t.id, metadata_patch=patch)
+    with ticket_lock(t.id):
+        cur = st.get(t.id)
+        why = _changed_since(t, cur) if cur is not None else None
+        if why:
+            log.info("babysit: %s changed during the pass (%s); not saving",
+                     getattr(t, "identifier", t.id), why)
+            return False
+        bump_rev(out.bs, (t.metadata or {}).get("babysit") or {})
+        patch = {"babysit": out.bs, **out.extra}
+        if out.status and out.status != t.status:
+            st.update_status(t.id, out.status, role="pr_babysit", metadata_patch=patch)
+        else:
+            st.patch_fields(t.id, metadata_patch=patch)
     if out.event:
         try:
             st.add_event(t.id, "pr_babysit", "babysit", out.event,
@@ -78,6 +104,7 @@ def _save(t, out: _Outcome, deps: Deps) -> None:
                           "pr_url": out.bs.get("pr_url")})
         except Exception:  # noqa: BLE001 — the event is a nicety
             pass
+    return True
 
 
 def _finish(out: _Outcome, status: str, kind: str, detail: str,
@@ -139,7 +166,8 @@ def fix_meta(bs: dict, cause: str, brief: str) -> dict:
             "at": now_iso()}
 
 
-def follow_up_patch(t, brief: str, *, cause: str = "follow_up") -> "dict | None":
+def follow_up_patch(t, brief: str, *, cause: str = "follow_up",
+                    forge_factory: "Callable | None" = None) -> "dict | None":
     """A person asked for more work on a ticket whose PR is being babysat.
 
     Returns the metadata patch that turns the requeued run into a PR

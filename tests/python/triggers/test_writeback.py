@@ -207,6 +207,21 @@ def test_follow_up_mention_requeues_a_done_ticket_and_says_so_again(env, wire):
     assert len(store.list_tickets(None, None, None, 50)) == 1
 
 
+class _PrForge:
+    def __init__(self, state="open", ok=True, boom=False):
+        self.s, self.ok, self.boom = state, ok, boom
+
+    def state(self):
+        if self.boom:
+            raise RuntimeError("forge down")
+        return {"ok": self.ok, "state": self.s}
+
+
+def _open_pr(monkeypatch, **kw):
+    from aiforge_core.runtime.pr_babysit import _watch
+    monkeypatch.setattr(_watch, "forge_for", lambda url: _PrForge(**kw))
+
+
 def _babysat(t, status="in_review", pr="https://github.com/acme/app/pull/4",
              head="aiforge/ENG-1"):
     from aiforge_core.runtime.pr_babysit import initial_state
@@ -220,7 +235,8 @@ def _babysat(t, status="in_review", pr="https://github.com/acme/app/pull/4",
 @pytest.mark.parametrize("status,bs_status", [("in_review", "watching"),
                                               ("done", "ready")])
 def test_follow_up_on_a_babysat_pr_builds_on_the_pr_branch(env, wire, status,
-                                                           bs_status):
+                                                           bs_status, monkeypatch):
+    _open_pr(monkeypatch)
     fake, t = _setup(wire)
     store.update_status(t.id, "in_progress")
     t = _babysat(t, status)
@@ -238,6 +254,21 @@ def test_follow_up_on_a_babysat_pr_builds_on_the_pr_branch(env, wire, status,
     bs = t.metadata["babysit"]
     assert bs["status"] == "fixing" and bs["pending"]["before_sha"] == "abc123"
     assert bs["attempts"] == 0          # a human ask spends no fix budget
+
+
+@pytest.mark.parametrize("forge", [{"state": "merged"}, {"state": "closed"},
+                                   {"ok": False}, {"boom": True}])
+def test_follow_up_when_the_forge_says_the_pr_is_not_open_is_a_plain_requeue(
+        env, wire, monkeypatch, forge):
+    _open_pr(monkeypatch, **forge)
+    fake, t = _setup(wire)
+    store.update_status(t.id, "in_progress")
+    t = _babysat(t, "in_review")
+    fake.add_comment("ENG-1", fakes.jira_user("alice"), "@aiforge one more",
+                     created="2030-01-02T00:00:00.000+0000")
+    t = _poll()
+    assert t.status == "todo" and not t.metadata.get("babysit_fix")
+    assert t.metadata["babysit"]["status"] == "watching"
 
 
 def test_follow_up_after_the_pr_merged_is_a_plain_requeue(env, wire):
