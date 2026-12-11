@@ -956,7 +956,7 @@ def _check(session_id, name, args, base, user_roots, said=""):
 # an automatic undo cannot tell the command's change from the user's own edit.
 
 #: Tools that can change files in ways the pre-check cannot read.
-_NET_TOOLS = frozenset({"execute_ipython_cell", "workflow_run", "run_tests",
+_NET_TOOLS = frozenset({"execute_ipython_cell", "notebook_run", "workflow_run", "run_tests",
                         "delegate", "format", "rename_symbol", "mcp"})
 
 

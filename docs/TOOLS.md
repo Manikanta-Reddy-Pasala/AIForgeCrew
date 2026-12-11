@@ -1,7 +1,7 @@
 # Tool Reference
 
 Complete reference for every agent tool. Sources of truth:
-`runtime/chat_agent/_registry.py` (`TOOLS`, **130 tools**),
+`runtime/chat_agent/_registry.py` (`TOOLS`, **134 tools**),
 `runtime/chat_agent/_tools/_schemas.py` (the model-facing descriptions),
 `runtime/doer_tools/` (pipeline `FunctionTool` registry),
 `agents/agents.yaml` (per-role allowlists),
@@ -52,6 +52,40 @@ because their blast radius ends at the box: `execute_ipython_cell`,
 | `pptx_edit` | `{path, ops: [...], out_path?}` | `replace_text`, `set_title`, `set_bullets`, `set_notes`, `add_slide`, `delete_slide`, `move_slide`, `add_image`, `add_table`; all or nothing; `add_slide` keeps the deck's remembered style | allow |
 | `pptx_save_template` | `{path, name, overwrite?}` | save a deck's layouts/theme (slides left out) as `$AIFORGE_CONFIG_DIR/pptx-templates/<name>.pptx` | allow |
 | `pptx_templates` | `{}` | saved deck templates (name, path, slide size, layouts) + built-in style names | RO |
+| `notebook_read` | `{path, cells?, outputs?}` | a Jupyter notebook as cells: index (0-based), id, type, source, short outputs | RO |
+| `notebook_edit` | `{path, ops: [{op, index\|cell_id, …}]}` | `replace` (`source`, or `old_text`/`new_text`), `insert` (`index` = position / `after_id`, `cell_type`), `delete`, `set_type`, `clear_outputs`, `clear_all_outputs`; all or nothing; validated (nbformat if installed, else structural checks); the other cells, metadata and the file's JSON layout (indent, key order, escapes, CRLF, BOM) stay byte for byte; a missing path creates a notebook | EDIT |
+| `notebook_run` | `{path, cells?, timeout?, stop_on_error?}` | run code cells in the persistent IPython kernel and write the outputs back into the .ipynb | ASK (allow in-box) + EDIT |
+
+`file_read` on a `.ipynb` returns the cells (`full: true` = the raw JSON);
+`file_write` / `file_patch` that would leave invalid notebook JSON are refused
+with the notebook tools named (`force: true` writes anyway). The `notebook`
+family is added to a native turn by `.ipynb` / "notebook" / "jupyter" in the
+user's words or by a call on a `.ipynb` path (`runtime/tools/notebook.py`,
+`chat_agent/_tools/_notebook.py`).
+
+**After every write** the file is checked for errors — never style — within
+`AIFORGE_CHAT_EDIT_DIAGNOSTICS_BUDGET_S` (default 3 s): Python = ruff
+(`E9,F63,F7,F82`) + pyright/basedpyright when installed (type errors;
+`AIFORGE_CHAT_EDIT_PYRIGHT=0` off), else `compile()`; TS/JS = `tsc --noEmit`
+with the project's tsconfig; Go = `go vet`; Java = `javac` on the file with its
+source root; Rust = `cargo check`. The file's errors are also taken just before
+the write, so only the errors the edit **added** reach the model (an old error
+that moved down is not new). A check past the budget keeps running and is
+reported at the start of the next step, if the file is unchanged. Results are
+cached per file content. Off: `AIFORGE_CHAT_EDIT_DIAGNOSTICS=0`
+(`runtime/edit_diagnostics.py`, `runtime/post_edit.py`).
+
+### Batching reads
+
+| Tool | Args | Does | Gate |
+|---|---|---|---|
+| `batch_tools` | `{calls: [{tool, args}, …]}` | several read-only calls in ONE step (at most `AIFORGE_BATCH_TOOLS_MAX`, 10). Results come back together before the next model call; plain reads start in parallel. A string arg `"$N.key"` (1-based) is filled from call N's result: `$1.files` (the files a grep/find matched), `$2.matches[0]`, `"${1.path}"` inside text. Declarative only — no code. Results past `AIFORGE_BATCH_TOOLS_MAX_CHARS` (60000) drop the rest | RO |
+
+Each inner call is queued as its own step, so it passes **every** gate a call
+the model made directly would: policy/approval, plan mode, PreToolUse hooks,
+scope allowlist, repeat/stuck guards, action log, cancel, steer, deadline. A
+refused call stops the rest of the batch (`chat_agent/_tools/_batch_tools.py`,
+`chat_agent/_turn/_tool_batch.py`).
 
 ### Search & navigation
 

@@ -55,6 +55,8 @@ FAMILY_CUE = (
     ("pptx", re.compile(
         r"\bpptx\b|\bpower ?points?\b|\bslide ?decks?\b|\bdecks?\b|"
         r"\bslides?\b", re.I)),
+    ("notebook", re.compile(
+        r"\.ipynb\b|\bnotebooks?\b|\bjupyter\b|\bipynb\b|\bnotebook_\w+", re.I)),
     ("codegraph", re.compile(
         r"\bcodegraph\b|\bcallers\b|\bcallees\b|\bcall graph\b|\bwho calls\b|"
         r"\bblast radius\b|\bcode_search\b|\bsemantic search\b|"
@@ -76,6 +78,7 @@ FAMILY_PREFIX = {
     "jira": "jira_", "confluence": "confluence_", "gitlab": "gitlab_",
     "sonar": "sonar_", "blackduck": "blackduck_",
     "email": "email_", "web": "web_", "pptx": "pptx_",
+    "notebook": "notebook_",
 }
 SHARED_WHEN = {
     "jira": ("context_gather", "set_integration_default"),
@@ -98,6 +101,7 @@ FAMILY_BLURB = {
     "ui": "screenshot a running page and check it",
     "codegraph": "symbol callers, callees, impact, and semantic code search",
     "pptx": "read, create and edit PowerPoint (.pptx) decks",
+    "notebook": "read, edit and run Jupyter notebook (.ipynb) cells",
 }
 FAMILIES = tuple(name for name, _ in FAMILY_CUE)
 

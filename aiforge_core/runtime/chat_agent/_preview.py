@@ -394,6 +394,18 @@ def _preview_gitlab_comment(args: dict, cwd: str) -> str:
             f"{_body_md(args.get('body'))}")
 
 
+def _preview_notebook_edit(args: dict, cwd: str) -> str:
+    """The cells an edit changes, old lines then new, per cell."""
+    from aiforge_core.runtime.tools import notebook
+
+    from ._shell import _resolve
+    from ._tools._notebook import _ops
+    path = _resolve(cwd, str(args.get("path") or ""))
+    body = notebook.summary_for_preview(str(path), _ops(args)) if path.is_file() \
+        else "(new notebook)"
+    return f"### Notebook `{args.get('path', '?')}`\n\n" + _fence(body or "(no change)", "diff")
+
+
 def _field_lines(args: dict, keys: tuple) -> str:
     """``**Key:** value`` for each supplied field — the scalar half of an
     update preview, which both trackers spell the same way."""
@@ -430,6 +442,7 @@ _PREVIEWS = {
     "gitlab_mr_comment": _preview_gitlab_mr_comment,
     "github_pr": _preview_github_pr,
     "execute_ipython_cell": _preview_code("python"),
+    "notebook_edit": _preview_notebook_edit,
 }
 
 

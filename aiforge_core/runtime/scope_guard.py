@@ -85,6 +85,9 @@ _PATH_EXTRACTORS = {
     "patch": _write_paths,
     "edit": _write_paths,
     "str_replace": _write_paths,
+    # notebooks: an edit, and a run that writes outputs back into the file
+    "notebook_edit": _write_paths,
+    "notebook_run": _write_paths,
 }
 
 

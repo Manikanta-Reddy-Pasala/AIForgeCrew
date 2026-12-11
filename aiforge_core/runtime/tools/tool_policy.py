@@ -100,6 +100,11 @@ _READONLY_ALWAYS_ALLOW = {
     "session_actions",
     # Read a .pptx / list saved deck templates; write nothing.
     "pptx_read", "pptx_templates",
+    # A notebook's cells; write nothing.
+    "notebook_read",
+    # Only checks a list of reads; each queued call then meets this gate
+    # (and every other) on its own, by its own name.
+    "batch_tools",
 }
 
 _DEFAULT_ASK = {"confluence_create", "confluence_update",
@@ -117,6 +122,8 @@ _DEFAULT_ASK = {"confluence_create", "confluence_update",
                 # Arbitrary-code execution in a live kernel — approval-gated
                 # in chat like Claude Code / Cursor gate code execution.
                 "execute_ipython_cell",
+                # Runs a notebook's cells in that same kernel.
+                "notebook_run",
                 # Installs a RECURRING host shell job (writes a script + cron) —
                 # a durable, self-executing action; confirm before it lands.
                 "create_job_script",
@@ -130,8 +137,8 @@ _DEFAULT_ASK = {"confluence_create", "confluence_update",
 # ASK-by-default tools whose effect stays inside the sandbox box.
 # (schedule_task stays: it writes AIForge's own job table, and its cancel
 # deletes an operator's job for good.)
-_BOX_LOCAL_TOOLS = frozenset({"execute_ipython_cell", "create_job_script",
-                              "mount_folder"})
+_BOX_LOCAL_TOOLS = frozenset({"execute_ipython_cell", "notebook_run",
+                              "create_job_script", "mount_folder"})
 
 
 def _parse_map(raw: str) -> dict[str, str]:

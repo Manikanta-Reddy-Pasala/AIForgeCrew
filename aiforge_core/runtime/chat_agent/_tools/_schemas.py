@@ -29,6 +29,7 @@ _T = {
     "b": {"type": "boolean"},
     "arrs": {"type": "array", "items": {"type": "string"}},
     "arr": {"type": "array"},
+    "arro": {"type": "array", "items": {"type": "object"}},
     "obj": {"type": "object"},
 }
 
@@ -57,6 +58,38 @@ CATALOG: dict = {
     "read_files": ("Read MANY files in ONE call (batched file_read). Pass a "
                    "`paths` list — ALWAYS prefer this over reading files one at "
                    "a time when you need several.", {"paths": "arrs"}, ("paths",)),
+    "batch_tools": ("Run several READ-ONLY lookups in ONE step instead of one "
+                    "per reply: calls = [{tool, args}, …] (at most 10; file_read, "
+                    "read_files, read_lines, grep, find, list_dir, git_status/"
+                    "diff/log/blame, codegraph_*, notebook_read, lsp, jira/"
+                    "confluence/gitlab reads, a read-only run_command like `ls`). "
+                    "They run in order (plain reads together) and every result "
+                    "comes back before your next step. A string arg \"$N.key\" is "
+                    "call N's result field (1-based): \"$1.files\" = the files a "
+                    "grep/find matched, \"$2.matches[0]\". No writes or commands "
+                    "that change anything.",
+                    {"calls": "arro"}, ("calls",)),
+    "notebook_read": ("Read a Jupyter notebook (.ipynb) as cells: index "
+                      "(0-based), id, type, source, short outputs. cells = "
+                      "\"2-4\" or [0, 3] narrows it; outputs:false hides "
+                      "outputs. Use this, not file_read, for notebooks.",
+                      {"path": "s", "cells": "s", "outputs": "b"}, ("path",)),
+    "notebook_edit": ("Edit a .ipynb by cells, keeping the JSON valid and every "
+                      "other cell byte-for-byte. ops = [{op, …}] (op is "
+                      "required) applied all or nothing: replace {index|cell_id, source} or {index|cell_id,"
+                      " old_text, new_text}; insert {index (position, omit = "
+                      "append) | after_id, cell_type code|markdown|raw, source}; "
+                      "delete {index|cell_id}; set_type {index|cell_id, "
+                      "cell_type}; clear_outputs {index|cell_id}; "
+                      "clear_all_outputs {}. A changed code cell's old outputs "
+                      "are cleared. A missing path creates a new notebook.",
+                      {"path": "s", "ops": "arro"}, ("path", "ops")),
+    "notebook_run": ("Run a notebook's code cells (all, or cells = \"0-3\") in "
+                     "the persistent IPython kernel and save their outputs "
+                     "into the .ipynb. Stops at the first error unless "
+                     "stop_on_error:false.",
+                     {"path": "s", "cells": "s", "timeout": "i",
+                      "stop_on_error": "b"}, ("path",)),
     "file_write": ("Create/overwrite a file (syntax-checked; force:true "
                    "overrides). A big source file you saw only as an outline "
                    "needs overwrite:true; dropping lines you added this turn "
@@ -598,6 +631,7 @@ NATIVE_TOOL_NAMES = frozenset(s["function"]["name"] for s in NATIVE_TOOL_SCHEMAS
 _CORE_ACT = frozenset({
     "plan_progress", "tool_help",
     "file_read", "read_files", "read_lines", "list_dir", "find", "grep",
+    "batch_tools",
     "file_patch", "multi_edit", "file_write",
     "run_command", "run_tests", "spawn_task",
     "command_wait", "command_output", "command_kill",
@@ -606,6 +640,7 @@ _CORE_ACT = frozenset({
 _CORE_READ = frozenset({
     "plan_progress", "tool_help",
     "file_read", "read_files", "read_lines", "list_dir", "find", "grep",
+    "batch_tools",
     "memory_lookup", "git_status", "git_diff", "repo_map", "code_search",
     "search_chat_sessions", "session_actions",
 })

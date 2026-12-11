@@ -106,6 +106,11 @@ def _can_start_early(st, name, args, sig):
     return not hooks.has_matching("PreToolUse", name, st.cwd)
 
 
+def _from_tool_batch(st, text) -> bool:
+    tb = getattr(st, "tool_batch", None)
+    return bool(tb) and any(text is q for q in tb.get("queue") or ())
+
+
 def _start_parallel_reads(st):
     """Start the batch's slow reads now, a few at a time and alongside the
     reply's first call, so the loop finds each result ready when it gets there.
@@ -120,6 +125,9 @@ def _start_parallel_reads(st):
             continue
         name = step["tool"]
         args = step["args"] if isinstance(step["args"], dict) else {}
+        from .._tools._batch_tools import has_refs
+        if has_refs(args) and _from_tool_batch(st, text):
+            continue        # its arguments wait for an earlier call's result
         sig = _call_sig(name, args)
         if (sig not in calls and sig not in st.early_reads
                 and _can_start_early(st, name, args, sig)):
@@ -200,6 +208,7 @@ def _drop_batch(st, reason):
         parts.append(f"{st.batch_skipped} because {_NOT_BATCHABLE}")
     st.pending_steps.clear()
     st.batch_skipped = 0
+    st.tool_batch = None          # a batch_tools batch goes with it (_tool_batch)
     _cancel_early_reads(st)
     if parts and reason != "stopped":
         _append_directive(st, (
@@ -219,4 +228,5 @@ def _pop_queued_step(st, n, session_id):
     if reason:
         _drop_batch(st, reason)
         return None
-    return st.pending_steps.pop(0)
+    from ._tool_batch import on_pop
+    return on_pop(st, st.pending_steps.pop(0))

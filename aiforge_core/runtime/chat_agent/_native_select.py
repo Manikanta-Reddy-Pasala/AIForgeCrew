@@ -224,4 +224,7 @@ def used_families(convo) -> set[str]:
             fam = family_of(match.group(1))
             if fam:
                 found.add(fam)
+        # a call on a notebook (file_read x.ipynb): its cell tools come along
+        if _ACTION_NAME.search(content) and ".ipynb" in content.lower():
+            found.add("notebook")
     return found
