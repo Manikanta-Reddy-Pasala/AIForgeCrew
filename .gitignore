@@ -103,3 +103,6 @@ sonar/
 .scannerwork/
 /.git-github
 /.git-gitlab
+
+# The agents-as-code example IS a repo-local .aiforge folder (docs/AGENTS_AS_CODE.md).
+!docs/examples/agents-as-code/.aiforge/

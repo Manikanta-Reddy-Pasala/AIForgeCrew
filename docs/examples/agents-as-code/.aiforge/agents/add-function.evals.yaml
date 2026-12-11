@@ -1,0 +1,52 @@
+# Evals for add-function. Each case runs in a fresh temp copy of the fixture.
+repeat: 2
+threshold: 0.75
+cases:
+  - name: slugify
+    inputs:
+      func: slugify
+      behaviour: >-
+        lower-case the text, replace every run of characters that are not a-z or
+        0-9 with a single '-', and strip leading/trailing '-'.
+        slugify("Hello, World!") == "hello-world"
+    setup:
+      fixture: fixtures/textutils
+    checks:
+      - command: python -m pytest -q
+        timeout: 300
+      - file: textutils.py
+        regex: '^def slugify\('
+      - file: textutils.py
+        contains: "def title_case"          # the existing function is kept
+      - file: tests/test_slugify.py
+        contains: slugify
+      - command: >-
+          python -c "from textutils import slugify as s;
+          assert s('Hello, World!') == 'hello-world', s('Hello, World!');
+          assert s('  --A  b--  ') == 'a-b'"
+      - final: {output_schema: true}
+      - max_duration: 900
+      - judge:
+          rubric: >-
+            PASS when textutils.py has a slugify function that does what was asked and
+            tests/test_slugify.py tests it with at least two cases; FAIL otherwise.
+
+  - name: word-count
+    inputs:
+      func: word_count
+      behaviour: >-
+        return a dict mapping each lower-cased word (split on whitespace, with
+        surrounding punctuation .,!? stripped) to how often it occurs;
+        word_count("a A b!") == {"a": 2, "b": 1}
+    setup:
+      fixture: fixtures/textutils
+    checks:
+      - command: python -m pytest -q
+        timeout: 300
+      - command: >-
+          python -c "from textutils import word_count as w;
+          assert w('a A b!') == {'a': 2, 'b': 1}, w('a A b!');
+          assert w('') == {}"
+      - file: tests/test_word_count.py
+      - final: {output_schema: true}
+      - max_duration: 900
