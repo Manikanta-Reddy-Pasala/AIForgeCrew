@@ -41,4 +41,4 @@ outputs:
 triggers:
   manual: true
   # cron: "0 3 * * 1-5"
-  # webhook: {secret_env: ADD_FUNCTION_HOOK_SECRET}
+  # webhook: {secret_env: AIFORGE_AGENT_ADD_FUNCTION_SECRET}

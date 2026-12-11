@@ -331,3 +331,20 @@ def _extract_request_token(request: Request) -> str:
     if auth[:7].lower() == "bearer ":
         return auth[7:].strip()
     return (request.headers.get("x-aiforge-token", "") or "").strip()
+
+
+def request_authenticated(request: Request) -> bool:
+    """Whether the token middleware would let this request in WITHOUT any
+    exemption: no token configured (the API is open, loopback-only by the boot
+    guard), a matching API token, or a trusted loopback peer. Routes that an
+    exemption opens (the agent webhook) use this to tell a full API caller
+    from one holding only the route's own secret."""
+    import hmac
+    token = _api_token()
+    if not token:
+        return True
+    supplied = _extract_request_token(request)
+    if supplied and hmac.compare_digest(supplied.encode("utf-8"),
+                                        token.encode("utf-8")):
+        return True
+    return _trust_loopback() and _request_is_loopback(request)

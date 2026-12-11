@@ -170,18 +170,61 @@ def get_def(name: str, repo: str | None = None):
     return out
 
 
+_WEBHOOK_DENIED = "bad webhook secret"
+
+
+def _registered_repo(repo: str | None) -> str | None:
+    """``repo`` when it is one of the server's registered repos (repos.json),
+    else None (the global definitions). A webhook caller holds only the
+    agent's secret, so it may not point the run at an arbitrary path."""
+    if not repo:
+        return None
+    try:
+        from pathlib import Path
+
+        from aiforge_core.config import repo_map
+        want = Path(repo).expanduser().resolve()
+        for path in ((repo_map.list_all() or {}).get("paths") or {}).values():
+            if path and Path(str(path)).expanduser().resolve() == want:
+                return str(want)
+    except Exception:  # noqa: BLE001 — no registry: nothing is allowed
+        return None
+    return None
+
+
+def _load_for_webhook(name: str, repo: str | None, provided: str):
+    """Secret-only caller: every failure (unknown agent, invalid file, no
+    webhook trigger, wrong secret) is the same 403, so the endpoint never
+    tells an outsider which agents exist or why a file does not load."""
+    from aiforge_core.agent_defs import deploy, schema
+    try:
+        d = schema.load(name, _registered_repo(repo))
+    except (FileNotFoundError, schema.DefError, OSError, ValueError):
+        raise HTTPException(403, _WEBHOOK_DENIED) from None
+    if d.webhook is None or not deploy.verify_secret(d, provided):
+        raise HTTPException(403, _WEBHOOK_DENIED)
+    return d
+
+
 @router.post("/api/agent-defs/{name}/run")
 def run_def(name: str, body: RunBody, request: Request):
     from aiforge_core.agent_defs import deploy, runner, schema
-    d = _load(name, body.repo)
+    from aiforge_core.api._bind_security import request_authenticated
     provided = request.headers.get(deploy.SECRET_HEADER)
-    if provided is not None:
+    if provided is not None and not request_authenticated(request):
+        # Reached through the webhook exemption: the secret is the only
+        # credential, so verify it before anything else is said.
+        d = _load_for_webhook(name, body.repo, provided)
+        trigger = "webhook"
+    elif provided is not None:
+        d = _load(name, body.repo)
         if d.webhook is None:
             raise HTTPException(403, "this agent has no webhook trigger")
         if not deploy.verify_secret(d, provided):
-            raise HTTPException(403, "bad webhook secret")
+            raise HTTPException(403, _WEBHOOK_DENIED)
         trigger = "webhook"
     else:
+        d = _load(name, body.repo)
         if not d.manual:
             raise HTTPException(403, "manual runs are off for this agent "
                                      f"(triggers.manual: false); send {deploy.SECRET_HEADER}")

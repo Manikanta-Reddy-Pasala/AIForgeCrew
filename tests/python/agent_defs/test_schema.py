@@ -129,12 +129,26 @@ def test_triggers_and_workspace(cfg, repo):
         name: w
         instructions: x
         workspace: {repo: ., worktree: true}
-        triggers: {manual: false, cron: ["0 3 * * *", "@hourly"], webhook: {secret_env: HOOK_S}}
+        triggers: {manual: false, cron: ["0 3 * * *", "@hourly"], webhook: {secret_env: AIFORGE_AGENT_HOOK_S}}
         """)
     d = schema.load("w", str(repo))
     assert d.workspace_repo == str(repo.resolve()) and d.worktree is True
     assert d.cron == ["0 3 * * *", "@hourly"]
-    assert d.webhook == {"secret_env": "HOOK_S"} and d.manual is False
+    assert d.webhook == {"secret_env": "AIFORGE_AGENT_HOOK_S"} and d.manual is False
+
+
+@pytest.mark.parametrize("env", ["HOOK_S", "OPENAI_API_KEY", "AIFORGE_API_TOKEN",
+                                 "AIFORGE_AGENT_", "aiforge_agent_x", "AIFORGE_AGENT_A-B"])
+def test_webhook_secret_env_needs_the_agent_prefix(env):
+    with pytest.raises(DefError, match="starting with AIFORGE_AGENT_"):
+        schema.parse({"name": "x", "instructions": "i",
+                      "triggers": {"webhook": {"secret_env": env}}})
+
+
+def test_webhook_secret_env_with_the_prefix_is_accepted():
+    d = schema.parse({"name": "x", "instructions": "i",
+                      "triggers": {"webhook": {"secret_env": "AIFORGE_AGENT_DEPLOY_1"}}})
+    assert d.webhook == {"secret_env": "AIFORGE_AGENT_DEPLOY_1"}
 
 
 def test_known_tools_cover_registry():

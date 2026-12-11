@@ -79,10 +79,10 @@ def test_generated_secret_and_constant_time_check(cfg, repo):
 
 
 def test_secret_from_env(cfg, repo, monkeypatch):
-    write_def(repo, "e", "name: e\ninstructions: x\ntriggers: {webhook: {secret_env: E_HOOK}}\n")
+    write_def(repo, "e", "name: e\ninstructions: x\ntriggers: {webhook: {secret_env: AIFORGE_AGENT_E_HOOK}}\n")
     d = schema.load("e", str(repo))
     assert deploy.webhook_secret(d) is None
-    monkeypatch.setenv("E_HOOK", "s3cret")
+    monkeypatch.setenv("AIFORGE_AGENT_E_HOOK", "s3cret")
     assert deploy.verify_secret(d, "s3cret") and not deploy.verify_secret(d, "s3cre")
     assert deploy.ensure_secret(d) == ("s3cret", False)
 
@@ -162,6 +162,77 @@ def test_route_webhook_secret(api, repo):
     r = api.post("/api/agent-defs/plain/run", json={"repo": str(repo)},
                  headers={deploy.SECRET_HEADER: "x"})
     assert r.status_code == 403 and "no webhook" in r.text
+
+
+@pytest.fixture
+def token_api(api, monkeypatch):
+    """The route behind a configured API token, called from a non-loopback
+    client with no token: the webhook secret is its only credential."""
+    monkeypatch.setenv("AIFORGE_API_TOKEN", "api-tok")
+    monkeypatch.setenv("AIFORGE_TRUST_LOOPBACK", "0")
+    return api
+
+
+def _deploy_hooked(api, repo, name="add-fn"):
+    write_def(repo, name, HOOKED.replace("name: add-fn", f"name: {name}"))
+    dep = api.post(f"/api/agent-defs/{name}/deploy",
+                   json={"repo": str(repo), "inputs": {"func": "slug"}},
+                   headers={"Authorization": "Bearer api-tok"}).json()
+    return dep["webhook"]["secret"]
+
+
+def test_secret_only_webhook_cannot_pick_an_unregistered_repo(token_api, repo, cfg):
+    secret = _deploy_hooked(token_api, repo)
+    url = "/api/agent-defs/add-fn/run"
+    body = {"repo": str(repo), "inputs": {"func": "slug"}}
+    # repo not in repos.json -> ignored -> global lookup -> uniform 403
+    r = token_api.post(url, json=body, headers={deploy.SECRET_HEADER: secret})
+    assert r.status_code == 403 and r.json()["detail"] == "bad webhook secret"
+    # with the API token the caller is a full API client: repo honoured
+    r = token_api.post(url, json=body, headers={deploy.SECRET_HEADER: secret,
+                                                "Authorization": "Bearer api-tok"})
+    assert r.status_code == 200, r.text
+    _wait(token_api, r.json()["run_id"])
+    # registered -> allowed with the secret alone
+    from aiforge_core.config import repo_map
+    repo_map.set_path("repo", str(repo))
+    r = token_api.post(url, json=body, headers={deploy.SECRET_HEADER: secret})
+    assert r.status_code == 200, r.text
+    assert _wait(token_api, r.json()["run_id"])["trigger"] == "webhook"
+
+
+def test_secret_only_webhook_failures_are_all_the_same_403(token_api, repo, cfg):
+    from aiforge_core.config import repo_map
+    repo_map.set_path("repo", str(repo))
+    secret = _deploy_hooked(token_api, repo)
+    write_def(repo, "broken", "name: broken\n")
+    write_def(repo, "plain", "name: plain\ninstructions: x\n")
+    seen = set()
+    for name, sec in (("nope", secret), ("broken", secret), ("plain", secret),
+                      ("add-fn", "wrong"), ("add-fn", "")):
+        r = token_api.post(f"/api/agent-defs/{name}/run",
+                           json={"repo": str(repo), "inputs": {"func": "slug"}},
+                           headers={deploy.SECRET_HEADER: sec})
+        assert r.status_code == 403, (name, r.text)
+        seen.add(r.text)
+    assert seen == {'{"detail":"bad webhook secret"}'}
+
+
+def test_request_authenticated_mirrors_the_middleware(monkeypatch):
+    from types import SimpleNamespace
+
+    from aiforge_core.api import _bind_security as bs
+
+    def req(headers, host="203.0.113.9"):
+        return SimpleNamespace(headers=headers, client=SimpleNamespace(host=host))
+    monkeypatch.delenv("AIFORGE_API_TOKEN", raising=False)
+    assert bs.request_authenticated(req({}))
+    monkeypatch.setenv("AIFORGE_API_TOKEN", "tok")
+    monkeypatch.setenv("AIFORGE_TRUST_LOOPBACK", "0")
+    assert not bs.request_authenticated(req({}))
+    assert not bs.request_authenticated(req({"authorization": "Bearer nope"}))
+    assert bs.request_authenticated(req({"authorization": "Bearer tok"}))
+    assert bs.request_authenticated(req({"x-aiforge-token": "tok"}))
 
 
 def test_sdk_against_testclient(api, repo):
