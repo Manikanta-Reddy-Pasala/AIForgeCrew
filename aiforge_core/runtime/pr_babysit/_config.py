@@ -62,5 +62,15 @@ def max_errors() -> int:
     return _int("AIFORGE_PR_BABYSIT_MAX_ERRORS", 30, 1, 10_000)
 
 
-__all__ = ["enabled", "chats_enabled", "interval_s", "max_attempts",
+def allowed_authors() -> "frozenset[str]":
+    """AIFORGE_PR_BABYSIT_ALLOWED_AUTHORS (comma list, default empty): extra
+    forge usernames whose PR comments the babysitter acts on, on top of the
+    forge's own trusted roles (GitHub owner/member/collaborator, GitLab
+    developer and above). Compared case-insensitively, a leading ``@`` ignored."""
+    raw = os.environ.get("AIFORGE_PR_BABYSIT_ALLOWED_AUTHORS", "")
+    return frozenset(a.strip().lstrip("@").lower() for a in raw.split(",")
+                     if a.strip().lstrip("@"))
+
+
+__all__ = ["enabled", "allowed_authors", "chats_enabled", "interval_s", "max_attempts",
            "auto_merge", "require_approval", "log_tail", "max_errors"]

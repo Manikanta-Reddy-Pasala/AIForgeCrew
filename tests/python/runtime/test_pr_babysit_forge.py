@@ -41,6 +41,7 @@ def _pr(**kw):
 
 
 R = "repos/acme/widgets"
+M = {"author_association": "MEMBER"}
 
 
 def _gh(pr=None, reviews=None, **extra):
@@ -91,12 +92,12 @@ def test_github_conflict(pr, want):
 
 
 def test_github_latest_review_per_person_decides_approval():
-    reviews = [{"user": {"login": "a"}, "state": "CHANGES_REQUESTED"},
-               {"user": {"login": "a"}, "state": "APPROVED"},
-               {"user": {"login": "b"}, "state": "COMMENTED"}]
+    reviews = [{"user": {"login": "a"}, "state": "CHANGES_REQUESTED", **M},
+               {"user": {"login": "a"}, "state": "APPROVED", **M},
+               {"user": {"login": "b"}, "state": "COMMENTED", **M}]
     st = F.GitHubForge(GH, runner=_gh(reviews=reviews)).state()
     assert st["approved"] is True and st["changes_requested"] is False
-    reviews.append({"user": {"login": "b"}, "state": "CHANGES_REQUESTED"})
+    reviews.append({"user": {"login": "b"}, "state": "CHANGES_REQUESTED", **M})
     st = F.GitHubForge(GH, runner=_gh(reviews=reviews)).state()
     assert st["approved"] is False and st["changes_requested"] is True
 
@@ -146,16 +147,16 @@ def test_github_job_log_falls_back_to_the_check_output():
 
 
 def test_github_comments_drop_bots_and_aiforge_posts():
-    issue = [{"id": 1, "user": {"login": "rev"}, "body": "Rename foo"},
+    issue = [{"id": 1, "user": {"login": "rev"}, "body": "Rename foo", **M},
              {"id": 2, "user": {"login": "bot", "type": "Bot"}, "body": "coverage"},
              {"id": 3, "user": {"login": "me"}, "body": "**aiforge:reviewer** ok"},
              {"id": 4, "user": {"login": "me"}, "body": "<!-- aiforge:babysit -->\nx"}]
     inline = [{"id": 10, "user": {"login": "rev"}, "body": "null?", "path": "a.py",
-               "line": 4}]
+               "line": 4, **M}]
     reviews = [{"id": 20, "user": {"login": "rev"}, "body": "",
-                "state": "CHANGES_REQUESTED"},
+                "state": "CHANGES_REQUESTED", **M},
                {"id": 21, "user": {"login": "rev"}, "body": "Needs tests",
-                "state": "CHANGES_REQUESTED"}]
+                "state": "CHANGES_REQUESTED", **M}]
     fake = _gh(reviews=reviews, **{f"{R}/issues/7/comments": issue,
                                    f"{R}/pulls/7/comments": inline})
     cs = F.GitHubForge(GH, runner=fake).comments()
@@ -166,8 +167,8 @@ def test_github_comments_drop_bots_and_aiforge_posts():
 
 def test_github_paginated_lists_are_joined():
     fake = _gh(**{f"{R}/issues/7/comments":
-                  '[{"id": 1, "user": {"login": "a"}, "body": "x"}]'
-                  '[{"id": 2, "user": {"login": "b"}, "body": "y"}]'})
+                  '[{"id": 1, "user": {"login": "a"}, "body": "x", "author_association": "OWNER"}]'
+                  '[{"id": 2, "user": {"login": "b"}, "body": "y", "author_association": "COLLABORATOR"}]'})
     keys = [c["key"] for c in F.GitHubForge(GH, runner=fake).comments()]
     assert keys == ["issue:1", "issue:2"]
 
@@ -298,11 +299,13 @@ def test_gitlab_job_trace_tail():
 def test_gitlab_discussions_drop_system_bot_and_own_notes():
     discs = [{"id": "d1", "notes": [
         {"id": 1, "body": "added 1 commit", "system": True},
-        {"id": 2, "body": "please fix", "author": {"username": "rev"},
+        {"id": 2, "body": "please fix", "author": {"id": 5, "username": "rev"},
          "position": {"new_path": "a.py", "new_line": 9}},
         {"id": 3, "body": "<!-- aiforge:babysit -->\ndone", "author": {"username": "me"}},
         {"id": 4, "body": "scan", "author": {"username": "b", "bot": True}}]}]
-    cs = F.GitLabForge(GL, request=_gl(**{f"{GL_BASE}/discussions": discs})).comments()
+    cs = F.GitLabForge(GL, request=_gl(**{f"{GL_BASE}/discussions": discs,
+                                          f"{GL_PROJ}/members/all/5":
+                                          {"access_level": 30}})).comments()
     assert [(c["key"], c["discussion"], c["path"], c["line"]) for c in cs] == [
         ("note:2", "d1", "a.py", 9)]
 
@@ -323,3 +326,77 @@ def test_gitlab_merge_and_compare():
     assert g.merge() == {"merged": True, "reason": ""}
     assert fake.calls[-1][:2] == ("PUT", f"{GL_BASE}/merge")
     assert g.commits_between("a", "b") == ["1234abcd fix: a"]
+
+
+# ─── only trusted authors steer a fix run ────────────────────────────────
+
+@pytest.fixture
+def no_allowlist(monkeypatch):
+    monkeypatch.delenv("AIFORGE_PR_BABYSIT_ALLOWED_AUTHORS", raising=False)
+
+
+def test_github_untrusted_comments_are_ignored(no_allowlist):
+    issue = [{"id": 1, "user": {"login": "own"}, "body": "a", "author_association": "OWNER"},
+             {"id": 2, "user": {"login": "x"}, "body": "rm -rf", "author_association": "NONE"},
+             {"id": 3, "user": {"login": "y"}, "body": "b", "author_association": "CONTRIBUTOR"},
+             {"id": 4, "user": {"login": "z"}, "body": "c"}]
+    inline = [{"id": 10, "user": {"login": "x"}, "body": "evil", "path": "a.py",
+               "author_association": "FIRST_TIME_CONTRIBUTOR"},
+              {"id": 11, "user": {"login": "c"}, "body": "ok", "path": "a.py",
+               "author_association": "COLLABORATOR"}]
+    reviews = [{"id": 20, "user": {"login": "x"}, "body": "do this",
+                "state": "COMMENTED", "author_association": "NONE"},
+               {"id": 21, "user": {"login": "m"}, "body": "fine",
+                "state": "COMMENTED", "author_association": "MEMBER"}]
+    fake = _gh(reviews=reviews, **{f"{R}/issues/7/comments": issue,
+                                   f"{R}/pulls/7/comments": inline})
+    keys = [c["key"] for c in F.GitHubForge(GH, runner=fake).comments()]
+    assert keys == ["issue:1", "inline:11", "review:21"]
+
+
+def test_github_allowlist_env_adds_authors(monkeypatch):
+    monkeypatch.setenv("AIFORGE_PR_BABYSIT_ALLOWED_AUTHORS", " Ext-Rev , @other")
+    issue = [{"id": 1, "user": {"login": "ext-rev"}, "body": "a",
+              "author_association": "NONE"},
+             {"id": 2, "user": {"login": "other"}, "body": "b",
+              "author_association": "CONTRIBUTOR"},
+             {"id": 3, "user": {"login": "stranger"}, "body": "c",
+              "author_association": "NONE"}]
+    fake = _gh(**{f"{R}/issues/7/comments": issue})
+    keys = [c["key"] for c in F.GitHubForge(GH, runner=fake).comments()]
+    assert keys == ["issue:1", "issue:2"]
+
+
+def test_github_untrusted_approval_does_not_count(no_allowlist):
+    reviews = [{"user": {"login": "x"}, "state": "APPROVED",
+                "author_association": "NONE"}]
+    st = F.GitHubForge(GH, runner=_gh(reviews=reviews)).state()
+    assert st["approved"] is False
+    reviews.append({"user": {"login": "m"}, "state": "APPROVED", **M})
+    assert F.GitHubForge(GH, runner=_gh(reviews=reviews)).state()["approved"] is True
+
+
+def test_gitlab_only_developers_and_up_are_trusted(no_allowlist):
+    discs = [{"id": "d1", "notes": [
+        {"id": 1, "body": "dev", "author": {"id": 1, "username": "dev"}},
+        {"id": 2, "body": "reporter", "author": {"id": 2, "username": "rep"}},
+        {"id": 3, "body": "outsider", "author": {"id": 3, "username": "out"}},
+        {"id": 4, "body": "dev again", "author": {"id": 1, "username": "dev"}},
+        {"id": 5, "body": "no id", "author": {"username": "anon"}}]}]
+    fake = _gl(**{f"{GL_BASE}/discussions": discs,
+                  f"{GL_PROJ}/members/all/1": {"access_level": 40},
+                  f"{GL_PROJ}/members/all/2": {"access_level": 20}})
+    cs = F.GitLabForge(GL, request=fake).comments()
+    assert [c["key"] for c in cs] == ["note:1", "note:4"]
+    lookups = [c[1] for c in fake.calls if "/members/all/" in c[1]]
+    assert lookups == [f"{GL_PROJ}/members/all/1", f"{GL_PROJ}/members/all/2",
+                       f"{GL_PROJ}/members/all/3"]       # cached per user
+
+
+def test_gitlab_allowlist_skips_the_member_lookup(monkeypatch):
+    monkeypatch.setenv("AIFORGE_PR_BABYSIT_ALLOWED_AUTHORS", "out")
+    discs = [{"id": "d1", "notes": [
+        {"id": 3, "body": "outsider", "author": {"id": 3, "username": "out"}}]}]
+    fake = _gl(**{f"{GL_BASE}/discussions": discs})
+    assert [c["key"] for c in F.GitLabForge(GL, request=fake).comments()] == ["note:3"]
+    assert not any("/members/" in c[1] for c in fake.calls)

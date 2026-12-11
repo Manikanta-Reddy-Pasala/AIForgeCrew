@@ -12,7 +12,8 @@ on the forge:
                        failed: [{key, name, id, url}]}``
 * ``job_log_tail(job, tail)`` -> str
 * ``comments()`` -> ``[{key, kind, id, author, body, path, line, reply}]``
-  (human comments only: bots, system notes and AIForge's own markers dropped)
+  (trusted human comments only: bots, system notes, AIForge's own markers and
+  authors without write access are dropped — see ``_trusted_*``)
 * ``post_comment(body)`` / ``reply(comment, body)`` / ``merge()`` /
   ``commits_between(a, b)``
 
@@ -22,11 +23,16 @@ fake the transport; nothing here ever raises into the watcher.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import subprocess
 import urllib.parse
 from typing import Callable
+
+from . import _config
+
+log = logging.getLogger("aiforge.pr_babysit")
 
 # Marker on every comment AIForge writes, so its own posts never read as a
 # review comment to act on. The reviewer / auto-rollback bodies start with
@@ -40,6 +46,23 @@ _GL_RE = re.compile(r"^https?://([^/]+)/(.+?)/-/merge_requests/(\d+)")
 _GH_RED = {"failure", "timed_out", "cancelled", "action_required",
            "startup_failure", "error"}
 _GH_GREEN = {"success", "neutral", "skipped"}
+
+# Who may steer a fix run. A PR comment becomes part of an agent prompt that
+# commits and pushes, so only people who could push themselves count:
+# GitHub ``author_association`` (present on issue comments, review comments
+# and reviews) and GitLab project access level >= Developer (30).
+_GH_TRUSTED = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+_GL_MIN_ACCESS = 30
+
+
+def _allowlisted(login: str) -> bool:
+    return bool(login) and login.lstrip("@").lower() in _config.allowed_authors()
+
+
+def _trusted_github(item: dict) -> bool:
+    login = ((item.get("user") or {}).get("login") or "")
+    return (str(item.get("author_association") or "").upper() in _GH_TRUSTED
+            or _allowlisted(login))
 
 
 def is_own_comment(body: str) -> bool:
@@ -160,6 +183,8 @@ class GitHubForge:
         latest: dict = {}
         for r in reviews if isinstance(reviews, list) else []:
             who = ((r.get("user") or {}).get("login") or "")
+            if not _trusted_github(r):
+                continue
             if r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
                 latest[who] = r.get("state")
         changes = any(s == "CHANGES_REQUESTED" for s in latest.values())
@@ -266,6 +291,11 @@ def _gh_comment(kind: str, c: dict) -> "dict | None":
     body = c.get("body") or ""
     if user.get("type") == "Bot" or is_own_comment(body):
         return None
+    if not _trusted_github(c):
+        log.info("babysit: ignoring %s comment %s from untrusted author %r "
+                 "(association %s)", kind, c.get("id"), user.get("login"),
+                 c.get("author_association"))
+        return None
     return {"key": f"{kind}:{c.get('id')}", "kind": kind, "id": c.get("id"),
             "author": user.get("login") or "?", "body": body,
             "path": c.get("path") or "", "line": c.get("line") or c.get("original_line"),
@@ -329,6 +359,7 @@ class GitLabForge:
             from aiforge_core.runtime.tools import gitlab as _gl
             request = _gl._request
         self._req = request
+        self._access: dict = {}      # user id -> trusted? (one lookup per run)
 
     @property
     def _base(self) -> str:
@@ -408,7 +439,12 @@ class GitLabForge:
                 body = n.get("body") or ""
                 if n.get("system") or is_own_comment(body):
                     continue
-                if ((n.get("author") or {}).get("bot")):
+                author = n.get("author") or {}
+                if author.get("bot"):
+                    continue
+                if not self._trusted(author):
+                    log.info("babysit: ignoring note %s from untrusted author %r",
+                             n.get("id"), author.get("username"))
                     continue
                 pos = n.get("position") or {}
                 out.append({"key": f"note:{n.get('id')}", "kind": "note",
@@ -417,6 +453,23 @@ class GitLabForge:
                             "body": body, "path": pos.get("new_path") or "",
                             "line": pos.get("new_line"), "review_state": None})
         return out
+
+    def _trusted(self, author: dict) -> bool:
+        """Developer access or above on the project (inherited membership
+        counts), or on the env allowlist. A failed lookup is untrusted."""
+        if _allowlisted(author.get("username") or ""):
+            return True
+        uid = author.get("id")
+        if uid is None:
+            return False
+        if uid not in self._access:
+            m, _ = self._get(f"{self._proj}/members/all/{uid}")
+            try:
+                level = int((m or {}).get("access_level") or 0)
+            except (TypeError, ValueError, AttributeError):
+                level = 0
+            self._access[uid] = level >= _GL_MIN_ACCESS
+        return self._access[uid]
 
     def commits_between(self, a: str, b: str) -> list[str]:
         if not a or not b or a == b:
