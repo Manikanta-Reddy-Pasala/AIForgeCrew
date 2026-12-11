@@ -325,6 +325,20 @@ def _start_jobs_scheduler() -> None:
         pass
 
 
+def _start_triggers() -> None:
+    """Assign-to-agent triggers (aiforge_core/triggers): poll the trackers
+    whose triggers are enabled in Settings, and update their issues as linked
+    tickets progress. Registered even when no source is enabled yet (enabling
+    one in Settings takes effect on the next tick); not at all with
+    AIFORGE_TRIGGERS=0."""
+    try:
+        from aiforge_core.triggers import service
+        if service.register_periodic():
+            logging.getLogger("aiforge").info("assign-to-agent triggers: polling loop on")
+    except Exception as exc:  # noqa: BLE001 — never block boot on this
+        logging.getLogger("aiforge").warning("triggers not started: %s", exc)
+
+
 def _start_daily_reindex() -> None:
     """Once a day, re-index EVERY registered repo/docs source so semantic
     recall + the graphify graph stay current with the code (the RepoMap is

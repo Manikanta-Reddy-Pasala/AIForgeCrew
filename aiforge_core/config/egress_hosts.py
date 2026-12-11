@@ -96,6 +96,14 @@ def _probe_gitlab():
     return [_base()]
 
 
+def _probe_github():
+    """The GitHub API, only once a token is configured — the assign-to-agent
+    triggers read issues there and post status comments back."""
+    from aiforge_core.triggers.sources.github import github_conf
+    c = github_conf()
+    return [c["base_url"]] if c["token"] else []
+
+
 def _probe_sonar():
     from aiforge_core.runtime.tools.sonar import _base
     return [_base()]
@@ -142,7 +150,7 @@ def _probe_sinks():
 
 
 _HOST_PROBES = (_probe_ssl, _probe_jira, _probe_confluence, _probe_gitlab,
-                _probe_sonar, _probe_blackduck, _probe_mail, _probe_mcp,
+                _probe_github, _probe_sonar, _probe_blackduck, _probe_mail, _probe_mcp,
                 _probe_registry, _probe_admin, _probe_sinks)
 
 

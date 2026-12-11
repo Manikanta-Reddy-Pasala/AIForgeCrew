@@ -257,6 +257,10 @@ def _is_admin_path(path: str) -> bool:
     return path == "/admin" or path.startswith("/admin/") or path.startswith("/api/admin")
 
 
+_TRIGGER_WEBHOOK_PATHS = frozenset(
+    ("/api/triggers/jira", "/api/triggers/gitlab", "/api/triggers/github"))
+
+
 def _auth_exempt(path: str) -> bool:
     """Routes reachable without a token even when one is configured: health,
     the UI shell / static assets and the root redirect. Everything else under
@@ -271,6 +275,12 @@ def _auth_exempt(path: str) -> bool:
     # a spoke either needs the control-plane token (AIFORGE_SYNC_AUTH=1) or
     # nothing at all — and "nothing at all" is exactly an exemption.
     if _sync_open() and _is_sync_path(path):
+        return True
+    # Tracker webhooks (assign-to-agent triggers). A tracker cannot send the
+    # API token; each delivery is authenticated by its source's shared secret
+    # in the route itself (constant-time, refused when no secret is set).
+    # Exact paths only — never a prefix.
+    if path in _TRIGGER_WEBHOOK_PATHS:
         return True
     # The network allowlist (guarded mode) changes what the box may reach: it
     # needs the same token as the API, not the UI's static-file exemption.

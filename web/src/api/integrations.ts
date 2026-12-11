@@ -20,6 +20,48 @@ export type EmailCfg = {
   has_smtp_password: boolean; has_imap_password: boolean; env_managed: boolean;
 };
 
+export type TriggerSource = 'jira' | 'gitlab' | 'github';
+
+export type TriggerCfg = {
+  enabled: boolean; label: string; keyword: string; bot_user: string;
+  projects: string[]; project_map: Record<string, string>; allowed_authors: string[];
+  interval_s: number; writeback: boolean; clarify: boolean; download_attachments: boolean;
+  transitions: { enabled: boolean; started: string; pr: string; blocked: string; done: string };
+  has_webhook_secret: boolean;
+  status?: { active: boolean; last_poll?: number | null; last_error?: string;
+             last_result?: { scanned?: number; created?: number; updated?: number; posted?: number; at?: string } };
+};
+
+export type TriggersState = {
+  enabled: boolean;
+  sources: Record<TriggerSource, TriggerCfg>;
+  github: { base_url: string; has_token: boolean; env_managed: boolean };
+  webhook_paths: Record<TriggerSource, string>;
+};
+
+export type TriggerTest = {
+  ok: boolean; user?: string; bot?: string; error?: string; detail?: string; hint?: string;
+  projects?: { project: string; ok: boolean; error?: string }[];
+};
+
+export const triggersApi = {
+  get: () => j<TriggersState>('/integrations/triggers'),
+  set: (source: TriggerSource, cfg: Partial<Omit<TriggerCfg, 'has_webhook_secret' | 'status' | 'transitions'>> & {
+    transitions?: Partial<TriggerCfg['transitions']>;
+    webhook_secret?: string; github_token?: string; github_base_url?: string;
+  }) =>
+    j<TriggerCfg>(`/integrations/triggers/${source}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cfg),
+    }),
+  test: (source: TriggerSource) =>
+    j<TriggerTest>(`/integrations/triggers/${source}/test`, { method: 'POST' }),
+  poll: (source: TriggerSource) =>
+    j<{ ok: boolean; scanned?: number; created?: number; error?: string; skipped?: string }>(
+      `/integrations/triggers/${source}/poll`, { method: 'POST' }),
+};
+
 export const integrationsApi = {
   getConfluence: () => j<ConfluenceCfg>('/integrations/confluence'),
   setConfluence: (cfg: { base_url?: string; token?: string; user?: string; insecure_tls?: boolean }) =>

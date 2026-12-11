@@ -4,6 +4,7 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { integrationsApi } from '../api';
+import { TriggersCard } from './TriggersCard';
 
 const inputStyle = { width: '100%', maxWidth: 460, padding: '6px 8px', fontSize: 13 };
 
@@ -566,7 +567,7 @@ export function IntegrationsPanel({ defaultOpen = false }: Readonly<{ defaultOpe
         title="Connect Jira / Confluence / GitLab / SonarQube / Black Duck / Email so the chat agent can use them"
       >
         <h2 style={{ fontSize: 14, margin: 0 }}>Integrations</h2>
-        <span className="small muted">{open ? '▾ hide' : '▸ Jira · Confluence · GitLab · Sonar · Black Duck · Email'}</span>
+        <span className="small muted">{open ? '▾ hide' : '▸ Jira · Confluence · GitLab · Sonar · Black Duck · Email · Triggers'}</span>
       </button>
       {open && (
         <div style={{ marginTop: 8 }}>
@@ -581,6 +582,8 @@ export function IntegrationsPanel({ defaultOpen = false }: Readonly<{ defaultOpe
           <BlackduckCard />
           {divider}
           <EmailCard />
+          {divider}
+          <TriggersCard />
         </div>
       )}
     </div>
