@@ -28,7 +28,7 @@ _TOP_KEYS = {"name", "description", "instructions", "instructions_file", "model"
              "outputs", "triggers", "version"}
 _MODEL_KEYS = {"role", "name"}
 _TOOLS_KEYS = {"allow", "deny"}
-_WS_KEYS = {"repo", "worktree"}
+_WS_KEYS = {"repo", "worktree", "keep_worktree"}
 WEBHOOK_SECRET_ENV_PREFIX = "AIFORGE_AGENT_"
 _LIMIT_KEYS = {"max_minutes", "max_steps", "max_fresh_starts"}
 _INPUT_KEYS = {"type", "description", "required", "default", "enum", "pattern"}
@@ -87,6 +87,7 @@ class AgentDef:
     mode: str = "act"
     workspace_repo: str | None = None
     worktree: bool = False
+    keep_worktree: bool = False      # keep the per-run worktree after the run
     max_minutes: int = DEFAULT_LIMITS["max_minutes"]
     max_steps: int = DEFAULT_LIMITS["max_steps"]
     max_fresh_starts: int = DEFAULT_LIMITS["max_fresh_starts"]
@@ -105,7 +106,8 @@ class AgentDef:
             "mode": self.mode, "model": {"role": self.model_role, "name": self.model_name},
             "tools": {"allow": list(self.tools_allow) if self.tools_allow is not None else None,
                       "deny": list(self.tools_deny)},
-            "workspace": {"repo": self.workspace_repo, "worktree": self.worktree},
+            "workspace": {"repo": self.workspace_repo, "worktree": self.worktree,
+                          "keep_worktree": self.keep_worktree},
             "limits": {"max_minutes": self.max_minutes, "max_steps": self.max_steps,
                        "max_fresh_starts": self.max_fresh_starts},
             "approvals": self.approvals,
@@ -293,7 +295,7 @@ def parse(data: Any, *, source: str = "<def>", base_dir: str = "",
         mode = "act"
 
     ws = data.get("workspace") or {}
-    ws_repo, worktree = None, False
+    ws_repo, worktree, keep_wt = None, False, False
     if not isinstance(ws, dict):
         errors.append("workspace: must be a mapping {repo, worktree}")
     else:
@@ -314,6 +316,13 @@ def parse(data: Any, *, source: str = "<def>", base_dir: str = "",
             worktree = wt
         if worktree and ws_repo is None:
             errors.append("workspace.worktree: needs workspace.repo")
+        kw_ = ws.get("keep_worktree", False)
+        if not isinstance(kw_, bool):
+            errors.append("workspace.keep_worktree: must be true or false")
+        else:
+            keep_wt = kw_
+        if keep_wt and not worktree:
+            errors.append("workspace.keep_worktree: needs workspace.worktree: true")
 
     lim = data.get("limits") or {}
     limits = dict(DEFAULT_LIMITS)
@@ -450,6 +459,7 @@ def parse(data: Any, *, source: str = "<def>", base_dir: str = "",
         base_dir=base_dir, instructions_file=ifile, model_role=role.strip(),
         model_name=mname.strip() if mname else None, tools_allow=allow,
         tools_deny=tuple(deny), mode=mode, workspace_repo=ws_repo, worktree=worktree,
+        keep_worktree=keep_wt,
         max_minutes=limits["max_minutes"], max_steps=limits["max_steps"],
         max_fresh_starts=limits["max_fresh_starts"], approvals=approvals,
         inputs=inputs, output_schema=oschema, output_repair=orepair,

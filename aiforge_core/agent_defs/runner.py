@@ -89,6 +89,37 @@ def prepare_workspace(defn: AgentDef, run_id: str, cwd: str | None) -> tuple[str
     return str(ws), None
 
 
+def cleanup_worktree(repo: str, wt: str) -> dict:
+    """Remove a run's worktree (``git worktree remove --force`` + prune).
+    Returns ``{"removed", "head"}``: ``head`` is the commit the worktree was
+    on, so work committed in it can still be found (``git show <head>``)."""
+    head = None
+    try:
+        p = subprocess.run(["git", "-C", wt, "rev-parse", "HEAD"],
+                           capture_output=True, text=True, timeout=30)
+        head = p.stdout.strip() or None if p.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        pass
+    removed = False
+    try:
+        res = subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", wt],
+                             capture_output=True, text=True, timeout=120)
+        removed = res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if not removed and Path(wt).exists():
+        # git refused (a locked or half-made tree): drop the files, prune below
+        import shutil
+        shutil.rmtree(wt, ignore_errors=True)
+        removed = not Path(wt).exists()
+    try:
+        subprocess.run(["git", "-C", repo, "worktree", "prune"],
+                       capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return {"removed": removed, "head": head}
+
+
 def execute(defn: AgentDef, inputs: dict | None = None, *, cwd: str | None = None,
             run_id: str | None = None, trigger: str = "manual",
             chat_fn: Callable[..., Iterator[dict]] | None = None,
@@ -131,6 +162,7 @@ def execute(defn: AgentDef, inputs: dict | None = None, *, cwd: str | None = Non
     timer.daemon = True
     pol = policy_for(defn)
     final, err, asked = None, None, False
+    wt = None
     try:
         work_cwd, wt = prepare_workspace(defn, run_id, cwd)
         rec["workspace"], rec["worktree"] = work_cwd, wt
@@ -185,6 +217,12 @@ def execute(defn: AgentDef, inputs: dict | None = None, *, cwd: str | None = Non
         timer.cancel()
         with _LIVE_LOCK:
             _LIVE.pop(run_id, None)
+        if wt and not defn.keep_worktree and defn.workspace_repo:
+            # A per-run worktree is scratch space: one left behind per run
+            # fills the disk and pins a `git worktree` entry in the repo.
+            res = cleanup_worktree(defn.workspace_repo, wt)
+            rec["worktree_removed"] = res["removed"]
+            rec["worktree_head"] = res["head"]
 
     rec["final"] = final
     rec["blocked_tools"] = list(pol.blocked)
@@ -263,4 +301,4 @@ def is_live(run_id: str) -> bool:
 
 
 __all__ = ["execute", "start", "stop", "is_live", "build_prompt", "policy_for",
-           "prepare_workspace"]
+           "prepare_workspace", "cleanup_worktree"]

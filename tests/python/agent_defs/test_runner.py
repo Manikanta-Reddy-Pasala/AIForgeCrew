@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from aiforge_core.agent_defs import outputs, policy, runner, runs, schema
 
 from .conftest import ADD_FN, fake_chat, write_def
@@ -221,7 +223,7 @@ def test_stop_event_marks_stopped(cfg, repo):
     assert rec["status"] == "stopped"
 
 
-def test_worktree_workspace(cfg, tmp_path):
+def _git_repo(tmp_path):
     import subprocess
     r = tmp_path / "gitrepo"
     (r / ".aiforge" / "agents").mkdir(parents=True)
@@ -230,11 +232,68 @@ def test_worktree_workspace(cfg, tmp_path):
     subprocess.run(["git", "-C", str(r), "add", "."], check=True)
     subprocess.run(["git", "-C", str(r), "-c", "user.email=t@t", "-c", "user.name=t",
                     "commit", "-qm", "init"], check=True)
+    return r
+
+
+def _worktrees(r):
+    import subprocess
+    out = subprocess.run(["git", "-C", str(r), "worktree", "list", "--porcelain"],
+                         capture_output=True, text=True, check=True).stdout
+    return [ln for ln in out.splitlines() if ln.startswith("worktree ")]
+
+
+def test_worktree_workspace_is_removed_after_the_run(cfg, tmp_path):
+    from pathlib import Path
+    r = _git_repo(tmp_path)
     write_def(r, "wt", "name: wt\ninstructions: x\nworkspace: {repo: ., worktree: true}\n")
     d = schema.load("wt", str(r))
-    rec = runner.execute(d, {}, chat_fn=fake_chat({"new.txt": "n"}))
-    assert rec["status"] == "succeeded" and rec["worktree"]
-    from pathlib import Path
-    assert (Path(rec["worktree"]) / "a.txt").exists()
-    assert (Path(rec["worktree"]) / "new.txt").exists()
+    seen = {}
+
+    def chat(messages, **kw):
+        cwd = Path(kw["cwd"])
+        seen["a"] = (cwd / "a.txt").exists()
+        (cwd / "new.txt").write_text("n")
+        yield {"type": "message", "text": "done"}
+        yield {"type": "done"}
+    rec = runner.execute(d, {}, chat_fn=chat)
+    assert rec["status"] == "succeeded" and rec["worktree"] and seen["a"]
     assert not (r / "new.txt").exists()
+    assert rec["worktree_removed"] is True and len(rec["worktree_head"]) == 40
+    assert not Path(rec["worktree"]).exists()
+    assert len(_worktrees(r)) == 1                      # only the main checkout
+    assert runs.get(rec["id"])["worktree_removed"] is True
+
+
+def test_worktree_is_removed_when_the_run_fails(cfg, tmp_path):
+    from pathlib import Path
+    r = _git_repo(tmp_path)
+    write_def(r, "wt", "name: wt\ninstructions: x\nworkspace: {repo: ., worktree: true}\n")
+    d = schema.load("wt", str(r))
+
+    def chat(messages, **kw):
+        (Path(kw["cwd"]) / "dirty.txt").write_text("uncommitted")
+        raise RuntimeError("model crashed")
+        yield  # pragma: no cover
+    rec = runner.execute(d, {}, chat_fn=chat)
+    assert rec["status"] == "failed" and "model crashed" in rec["error"]
+    assert rec["worktree_removed"] is True and not Path(rec["worktree"]).exists()
+    assert len(_worktrees(r)) == 1
+
+
+def test_keep_worktree_leaves_it_in_place(cfg, tmp_path):
+    from pathlib import Path
+    r = _git_repo(tmp_path)
+    write_def(r, "wt", "name: wt\ninstructions: x\n"
+                       "workspace: {repo: ., worktree: true, keep_worktree: true}\n")
+    d = schema.load("wt", str(r))
+    assert d.summary()["workspace"]["keep_worktree"] is True
+    rec = runner.execute(d, {}, chat_fn=fake_chat({"new.txt": "n"}))
+    assert rec["status"] == "succeeded" and "worktree_removed" not in rec
+    assert (Path(rec["worktree"]) / "new.txt").exists()
+    assert len(_worktrees(r)) == 2
+
+
+def test_keep_worktree_needs_a_worktree():
+    with pytest.raises(schema.DefError, match="keep_worktree: needs"):
+        schema.parse({"name": "x", "instructions": "i",
+                      "workspace": {"keep_worktree": True}})

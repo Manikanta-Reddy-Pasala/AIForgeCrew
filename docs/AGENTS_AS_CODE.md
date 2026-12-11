@@ -39,7 +39,9 @@ tools:                             # names from the chat tool registry; globs al
 mode: act                          # act | plan (read-only)
 workspace:
   repo: .                          # run in this repo (relative to the repo root)
-  worktree: true                   # ...in a fresh `git worktree --detach` per run
+  worktree: true                   # ...in a fresh `git worktree --detach` per run,
+                                   # removed when the run ends (record: worktree_head)
+  # keep_worktree: true            # keep it after the run instead
 limits:
   max_minutes: 15                  # wall clock: the loop is stopped, then cut off
   max_steps: 80                    # the loop's step cap
