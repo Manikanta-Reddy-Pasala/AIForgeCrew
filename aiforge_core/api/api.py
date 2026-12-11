@@ -117,6 +117,7 @@ app = FastAPI(title="AIForge API")
 # They only import shared helpers + runtime modules (never api.py), so including
 # them here is import-safe.
 from aiforge_core.api.routes import admin as _r_admin  # noqa: E402
+from aiforge_core.api.routes import agent_defs as _r_agent_defs  # noqa: E402
 from aiforge_core.api.routes import agents as _r_agents  # noqa: E402
 from aiforge_core.api.routes import chat as _r_chat  # noqa: E402
 from aiforge_core.api.routes import files as _r_files  # noqa: E402
@@ -143,6 +144,7 @@ app.include_router(_r_mcp.router)
 app.include_router(_r_integrations.router)
 app.include_router(_r_memory.router)
 app.include_router(_r_agents.router)
+app.include_router(_r_agent_defs.router)
 app.include_router(_r_chat.router)
 app.include_router(_r_tickets.router)
 app.include_router(_r_runtime.router)

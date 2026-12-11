@@ -19,6 +19,12 @@ def _invoke_tool(fn, name, args, cwd, task=None):
     with perf recording; KeyError/Exception become an error result. ``task``:
     the task-board item being worked on — a command started here is filed
     under it in the Processes dock."""
+    # An agent-as-code run's allowlist, checked again where the call RUNS:
+    # batched reads reach here from a worker thread without the loop's gates.
+    from aiforge_core.agent_defs import policy as _agent_policy
+    _refused = _agent_policy.check_tool(name)
+    if _refused is not None:
+        return _refused
     _perf_t0 = time.perf_counter()
     from aiforge_core.runtime import cmd_jobs
     # No board here (a nested call): an outer task stays in force.

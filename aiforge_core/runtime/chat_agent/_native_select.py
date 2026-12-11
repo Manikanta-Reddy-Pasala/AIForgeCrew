@@ -164,9 +164,11 @@ def select_native_tools(convo, *, mode: str = "act", builder: str = "",
         pass
     if has_scripted_workflow(session_id):
         extra = set(extra) | {"workflow_run"}
-    return filter_native(list(schemas), mode=mode or "act",
-                         text=_convo_text(convo), builder=builder or "",
-                         extra=extra)
+    from aiforge_core.agent_defs import policy as _agent_policy
+    extra = set(extra) | _agent_policy.allowed_extras()
+    return _agent_policy.native_filter(filter_native(
+        list(schemas), mode=mode or "act", text=_convo_text(convo),
+        builder=builder or "", extra=extra))
 
 
 def remember_session_tools(convo, session_id) -> None:

@@ -91,6 +91,18 @@ def resolve(role: str) -> Endpoint:
             model=cfg["model"], provider=ep.provider,
             role=ep.role, extras=ep.extras,
         )
+    # An agent-as-code run may pin its own model id (same provider/endpoint).
+    try:
+        from aiforge_core.agent_defs.policy import model_override
+        _pin = model_override()
+    except Exception:  # noqa: BLE001
+        _pin = None
+    if _pin and ep is not None:
+        ep = Endpoint(
+            base_url=ep.base_url, api_key=ep.api_key,
+            model=_pin, provider=ep.provider,
+            role=ep.role, extras=ep.extras,
+        )
     return ep
 
 

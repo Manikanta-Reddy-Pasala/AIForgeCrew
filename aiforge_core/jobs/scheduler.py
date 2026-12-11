@@ -125,6 +125,10 @@ def _dispatch(job: dict) -> bool:
         return _fire_script(job)
     if kind == "agent":
         return _fire_agent(job)
+    if kind == "agent_def":
+        # An agent-as-code definition (agent_defs/deploy.py) — its own runner.
+        from aiforge_core.agent_defs.deploy import fire_job
+        return fire_job(job)
     try:
         from aiforge_core.tickets import store as tickets_mod
         t = tickets_mod.create(

@@ -67,6 +67,10 @@ def _help_topic(command: str | None, rest: list[str]) -> str | None:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "agents" and not ({"-h", "--help"} & set(argv[1:2])):
+        # Its own flags (--input, --repeat, ...): parsed by agents.py, not here.
+        from . import agents
+        return agents.main(argv[1:])
     parser = build_parser()
     try:
         opts = parser.parse_args(argv)
