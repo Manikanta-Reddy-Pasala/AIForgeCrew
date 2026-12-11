@@ -206,6 +206,66 @@ def test_run_saves_outputs_as_lines_like_jupyter(tmp_path):
     assert outs[1]["data"] == {"text/plain": ["42"], "image/png": "iVBOR"}
 
 
+def test_run_does_not_overwrite_a_notebook_changed_during_the_run(tmp_path):
+    p = _save(tmp_path, _jupyter_text(_nb()))
+    edited = _nb()
+    edited["cells"][2]["source"] = "y = x * 3  # edited while running"
+
+    def fake(code, timeout):
+        # someone saves the notebook while a cell runs
+        _save(tmp_path, _jupyter_text(edited))
+        return {"ok": True, "execution_count": 1, "outputs": [
+            {"output_type": "stream", "name": "stdout", "text": "hi\n"}]}
+    out = NB.run_notebook(str(p), execute=fake)
+    assert out["ok"] is False and out["changed_on_disk"] is True
+    assert "NOT saved" in out["error"] and out["ran"]
+    assert p.read_text() == _jupyter_text(edited)          # their edit survives
+    assert [x.name for x in tmp_path.iterdir()] == ["a.ipynb"]
+
+
+def test_run_unchanged_file_still_writes(tmp_path):
+    p = _save(tmp_path, _jupyter_text(_nb()))
+    out = NB.run_notebook(str(p), cells="1", execute=lambda c, t: {
+        "ok": True, "execution_count": 7, "outputs": []})
+    assert out["ok"] and json.loads(p.read_text())["cells"][1]["execution_count"] == 7
+
+
+def test_writes_use_a_unique_temp_file_and_keep_the_mode(tmp_path, monkeypatch):
+    import os
+    import tempfile
+    p = _save(tmp_path, _jupyter_text(_nb()))
+    os.chmod(p, 0o640)
+    # a stale temp under the old fixed name must not be touched
+    stale = tmp_path / "a.ipynb.aiforge-tmp"
+    stale.write_text("other writer")
+    names = []
+    real = tempfile.mkstemp
+
+    def spy(*a, **kw):
+        fd, name = real(*a, **kw)
+        names.append(name)
+        return fd, name
+    monkeypatch.setattr(NB.tempfile, "mkstemp", spy)
+    NB.edit_notebook(str(p), [{"op": "replace", "index": 2, "source": "y = 1"}])
+    NB.edit_notebook(str(p), [{"op": "replace", "index": 2, "source": "y = 2"}])
+    assert len(names) == 2 and names[0] != names[1]
+    assert all(os.path.dirname(n) == str(tmp_path) for n in names)
+    assert stale.read_text() == "other writer"
+    assert oct(os.stat(p).st_mode & 0o777) == "0o640"
+    assert sorted(x.name for x in tmp_path.iterdir()) == ["a.ipynb", "a.ipynb.aiforge-tmp"]
+
+
+def test_a_failed_write_leaves_no_temp_file(tmp_path, monkeypatch):
+    p = _save(tmp_path, _jupyter_text(_nb()))
+
+    def boom(src, dst):
+        raise OSError("disk full")
+    monkeypatch.setattr(NB.os, "replace", boom)
+    with pytest.raises(OSError):
+        NB._write(str(p), "{}")
+    assert [x.name for x in tmp_path.iterdir()] == ["a.ipynb"]
+
+
 def test_run_with_the_real_kernel(tmp_path):
     pytest.importorskip("jupyter_client")
     pytest.importorskip("ipykernel")

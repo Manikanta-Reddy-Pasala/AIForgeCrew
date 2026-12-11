@@ -19,9 +19,11 @@ structural check runs. Every function returns a dict and never raises.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import re
+import tempfile
 import uuid
 from collections import OrderedDict
 from typing import Any
@@ -525,11 +527,39 @@ def edit_notebook(path: str, ops: list, *, create: bool = False,
 
 
 def _write(path: str, text: str) -> None:
-    os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
-    tmp = f"{path}.aiforge-tmp"
-    with open(tmp, "w", encoding="utf-8", newline="") as fh:
-        fh.write(text)
-    os.replace(tmp, path)
+    """Atomic write through a uniquely named temp file in the same directory,
+    so two writers never share (and truncate) one temp file. The file keeps
+    its permission bits (a new file gets the umask default)."""
+    folder = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(folder, exist_ok=True)
+    try:
+        mode = os.stat(path).st_mode & 0o7777
+    except OSError:
+        umask = os.umask(0)
+        os.umask(umask)
+        mode = 0o666 & ~umask
+    fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.",
+                               suffix=".aiforge-tmp", dir=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _digest(path: str) -> "str | None":
+    """sha256 of the file's bytes, None when it cannot be read."""
+    try:
+        with open(path, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+    except OSError:
+        return None
 
 
 # ─────────────────────────── run ───────────────────────────────────────────
@@ -558,7 +588,11 @@ def run_notebook(path: str, cells=None, *, timeout: int = 60, run_id=None,
     """Run the chosen code cells (default: all) in order in the persistent
     kernel and write their outputs into the notebook. ``execute`` is the cell
     runner (``code, timeout -> {outputs, execution_count, error, timed_out}``),
-    the kernel's by default."""
+    the kernel's by default.
+
+    Cells can run for minutes; if the file changes on disk meanwhile (an edit,
+    a save from Jupyter) the outputs are NOT written over it."""
+    before = _digest(path)            # first: a change after this is caught
     nb, layout, err = load(path)
     if nb is None:
         return {"ok": False, "error": err}
@@ -598,6 +632,11 @@ def run_notebook(path: str, cells=None, *, timeout: int = 60, run_id=None,
     bad = validate(work)
     if bad:
         return {"ok": False, "error": f"outputs made the notebook invalid: {bad}", "ran": ran}
+    if _digest(path) != before:
+        return {"ok": False, "ran": ran, "changed_on_disk": True,
+                "error": ("the notebook changed on disk while its cells ran; the "
+                          "outputs were NOT saved (the file was left as it is now)"),
+                "hint": "notebook_read it again, then run the cells again"}
     _write(path, _dumps(work, layout))
     out = {"ok": failed is None, "path": path, "ran": ran}
     if failed is not None:
