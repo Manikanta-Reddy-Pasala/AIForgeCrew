@@ -78,11 +78,12 @@ add-function.yaml: triggers.cron[0]: invalid cron expression 'every day'
 Notes:
 - Secrets are never in the file. `webhook.secret_env` names an env var in the
   sandbox; it must start with `AIFORGE_AGENT_SECRET_` (no other variable can be
-  named, including AIFORGE config such as `AIFORGE_AGENT_RUNS_DIR`).
+  named, including AIFORGE config such as `AIFORGE_AGENT_RUNS_DIR`). With
+  `webhook: true`, `deploy` generates a secret, stores it in
+  `~/.aiforge/agent_secrets.json` (mode 0600) and prints it once.
 - A webhook caller holding only the secret (no API token) cannot pick the repo:
   `repo` is honoured only when it is a registered repo (repos.json), and every
-  failure (unknown agent, invalid file, wrong secret) is the same 403. With `webhook: true`, `deploy` generates a secret, stores it in
-  `~/.aiforge/agent_secrets.json` (mode 0600) and prints it once.
+  failure (unknown agent, invalid file, wrong secret) is the same 403.
 - YAML 1.1 reads `on`, `off`, `yes` and `no` as booleans. Quote such an input name.
 
 ## How a run works
