@@ -224,6 +224,12 @@ def _step_prologue(st, n, _cwd, role, complete_fn, session_id, builder):
         yield from stale_errors(st, getattr(st, "cwd", None) or ".", n)
     except Exception:  # noqa: BLE001 — a reminder never stops the step
         pass
+    # an edit's error check that ran past its time budget and is done now
+    try:
+        from ._turn._post_edit import deferred_errors
+        yield from deferred_errors(st, getattr(st, "cwd", None) or ".")
+    except Exception:  # noqa: BLE001
+        pass
     _sig = yield from _deadline_guard(st, n)
     if _sig == "return":
         return None, "return"
@@ -445,6 +451,11 @@ def _gated_action(st, step, name, args, sig, n, cwd, session_id):
         if _refused is not None:
             result = _refused
         else:
+            try:     # the files' errors before a write: only new ones are said after
+                from ._turn._post_edit import snapshot_before
+                snapshot_before(st, name, args, cwd)
+            except Exception:  # noqa: BLE001 — a check never blocks a write
+                pass
             result = yield from _dispatch_tool(name, args, cwd, n, _hb,
                                                _take_early_read(st, sig),
                                                task=running_task(st))
@@ -455,6 +466,13 @@ def _gated_action(st, step, name, args, sig, n, cwd, session_id):
     if _note:
         yield {"type": "message", "role": "system", "supplementary": True,
                "text": _note}
+    # batch_tools: keep a batch call's result for $N references; a checked
+    # batch queues its calls, each to come through every gate above.
+    try:
+        from ._turn._tool_batch import after_call as _batch_after
+        _batch_after(st, name, args, result)
+    except Exception:  # noqa: BLE001 — bookkeeping never loses a result
+        pass
     if (st.pending_steps and name in _ORDERED_FILE_CALLS
             and isinstance(result, dict)
             and (result.get("ok") is False or result.get("error"))):

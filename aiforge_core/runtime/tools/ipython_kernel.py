@@ -161,6 +161,101 @@ def _drain_iopub(client: Any, msg_id: str, timeout: int) -> dict[str, Any]:
     }
 
 
+def _nb_output(content: dict, mtype: str) -> "dict | None":
+    """One iopub message as an nbformat v4 output, or None when it is not one."""
+    if mtype == "stream":
+        return {"output_type": "stream", "name": content.get("name", "stdout"),
+                "text": content.get("text", "")}
+    if mtype in ("execute_result", "display_data"):
+        out = {"output_type": mtype, "data": content.get("data", {}),
+               "metadata": content.get("metadata", {})}
+        if mtype == "execute_result":
+            out["execution_count"] = content.get("execution_count")
+        return out
+    if mtype == "error":
+        return {"output_type": "error", "ename": content.get("ename", ""),
+                "evalue": content.get("evalue", ""),
+                "traceback": list(content.get("traceback", []))}
+    return None
+
+
+def _collect_outputs(client: Any, msg_id: str, timeout: int) -> dict[str, Any]:
+    """The cell's outputs in nbformat form (streams merged like Jupyter does),
+    its execution count, and whether it raised or timed out."""
+    import time as _t
+    outputs: list = []
+    count = None
+    errored = False
+    timed_out = False
+    deadline = _t.monotonic() + max(1, timeout)
+    while True:
+        remaining = deadline - _t.monotonic()
+        if remaining <= 0:
+            timed_out = True
+            break
+        try:
+            msg = client.get_iopub_msg(timeout=min(timeout, remaining))
+        except Exception:  # noqa: BLE001 — Empty / queue timeout
+            timed_out = True
+            break
+        if msg.get("parent_header", {}).get("msg_id") != msg_id:
+            continue
+        mtype, content = msg.get("msg_type", ""), msg.get("content", {})
+        if mtype == "execute_input":
+            count = content.get("execution_count", count)
+            continue
+        if mtype == "status" and content.get("execution_state") == "idle":
+            break
+        if mtype == "clear_output":
+            outputs = []
+            continue
+        out = _nb_output(content, mtype)
+        if out is None:
+            continue
+        if mtype == "error":
+            errored = True
+        if mtype == "execute_result" and out.get("execution_count") is not None:
+            count = out["execution_count"]
+        last = outputs[-1] if outputs else None
+        if (out["output_type"] == "stream" and last is not None
+                and last.get("output_type") == "stream" and last.get("name") == out["name"]):
+            last["text"] += out["text"]
+        else:
+            outputs.append(out)
+    return {"outputs": outputs, "execution_count": count,
+            "error": errored, "timed_out": timed_out}
+
+
+def execute_cell_outputs(code: str, *, timeout: int = _DEFAULT_TIMEOUT_S,
+                         _run_id: str | None = None) -> dict[str, Any]:
+    """Run ``code`` in the run's persistent kernel and return nbformat
+    outputs — what ``notebook_run`` writes back into a notebook. Same kernel,
+    sandbox rule and soft errors as :func:`execute_ipython_cell`."""
+    if not _jupyter_available():
+        return {"ok": False, "error": "kernel_missing",
+                "hint": "pip install jupyter_client ipykernel"}
+    refusal = _sandbox_refusal()
+    if refusal is not None:
+        return refusal
+    run_id = _effective_run_id(_run_id)
+    try:
+        km, client = _start_kernel(run_id)
+    except Exception as exc:  # noqa: BLE001 — kernel boot failures
+        return {"ok": False, "error": "kernel_boot_failed", "detail": str(exc)[:300]}
+    try:
+        msg_id = client.execute(code)
+        res = _collect_outputs(client, msg_id, timeout)
+    except Exception as exc:  # noqa: BLE001 — dead kernel / ZMQ error
+        return {"ok": False, "error": "cell_exec_failed", "detail": str(exc)[:300]}
+    if res["timed_out"]:
+        try:
+            km.interrupt_kernel()
+        except Exception:  # noqa: BLE001
+            pass
+    emit("Cell", {"action": "notebook_cell", "ok": not (res["error"] or res["timed_out"])})
+    return {"ok": not (res["error"] or res["timed_out"]), **res}
+
+
 def _sandbox_refusal() -> dict[str, Any] | None:
     """``None`` unless the operator demanded a sandbox this tool cannot provide."""
     try:

@@ -391,11 +391,82 @@ def dropped_assignments(path: str, before: str, now: str) -> list:
     return out
 
 
+def _compile_errors(path: str) -> "list | None":
+    """No ruff: at least a file that does not compile (``force: true`` writes
+    one past the syntax guard)."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            src = fh.read()
+    except OSError:
+        return None
+    try:
+        compile(src, path, "exec", dont_inherit=True)
+    except SyntaxError as exc:
+        return [f"{path}:{exc.lineno or 1}:{exc.offset or 1}: E999 SyntaxError: {exc.msg}"]
+    except (ValueError, TypeError):
+        return None
+    return []
+
+
+#: pyright rules left out: an import the checker's environment cannot see is
+#: not an error in the code, and Optional narrowing is too noisy for untyped code.
+_PYRIGHT_SKIP = frozenset({
+    "reportMissingImports", "reportMissingModuleSource", "reportMissingTypeStubs",
+    "reportOptionalMemberAccess", "reportOptionalSubscript", "reportOptionalIterable",
+    "reportOptionalCall", "reportOptionalOperand", "reportOptionalContextManager",
+})
+
+
+def _pyright() -> "list | None":
+    mode = os.environ.get("AIFORGE_CHAT_EDIT_PYRIGHT", "auto").strip().lower()
+    if mode in ("0", "false", "no", "off"):
+        return None
+    for name in ("basedpyright", "pyright"):
+        exe = shutil.which(name)
+        if exe:
+            return [exe]
+    return None
+
+
+def _pyright_errors(path: str, cwd: str) -> "list | None":
+    """Type errors (severity error only) from pyright, when it is installed."""
+    exe = _pyright()
+    if not exe:
+        return None
+    top = _find(path, cwd, ("pyrightconfig.json", "pyproject.toml", "setup.py",
+                            "setup.cfg", ".git")) or os.path.dirname(path)
+    p = _run([*exe, "--outputjson", path], top, timeout=_TIMEOUT_S)
+    if p is None or not p.stdout.strip():
+        return None
+    try:
+        data = json.loads(p.stdout)
+    except ValueError:
+        return None
+    out = []
+    for d in data.get("generalDiagnostics") or []:
+        if d.get("severity") != "error" or d.get("rule") in _PYRIGHT_SKIP:
+            continue
+        if os.path.realpath(d.get("file") or "") != os.path.realpath(path):
+            continue
+        start = (d.get("range") or {}).get("start") or {}
+        msg = " ".join(str(d.get("message") or "").split())
+        out.append(f"{path}:{int(start.get('line', 0)) + 1}:{int(start.get('character', 0)) + 1}: "
+                   f"PYR {d.get('rule') or 'error'}: {msg}")
+    return out
+
+
+_LINE_OF = re.compile(r":(\d+):\d+: ")
+
+
 def _py_errors(path: str, cwd: str) -> "list | None":
     missing = _missing_self_methods(path)
+    typed = _pyright_errors(path, cwd)
     r = _ruff()
     if not r:
-        return missing or None
+        comp = _compile_errors(path)
+        if comp is None and typed is None:
+            return missing or None
+        return (comp or []) + (typed or []) + missing
     # Errors only: syntax, undefined/unused-before names, bad comparisons —
     # the classic flake8 "will crash" set, never style.
     # The project's config stays in (its builtins, per-file ignores);
@@ -403,9 +474,16 @@ def _py_errors(path: str, cwd: str) -> "list | None":
     p = _run([*r, "check", "--no-cache", "--force-exclude", "--output-format", "concise",
               "--select", "E9,F63,F7,F82", path], cwd)
     if p is None or p.returncode not in (0, 1):
-        return missing or None   # a broken ruff config: not checked, not "clean"
+        # a broken ruff config: not checked, not "clean"
+        return (typed + missing) if typed else (missing or None)
     # "path:line:col: F821 Undefined name `x`" — the summary lines go.
-    return [ln for ln in p.stdout.splitlines() if _RUFF_LINE.match(ln)] + missing
+    lint = [ln for ln in p.stdout.splitlines() if _RUFF_LINE.match(ln)]
+    if typed:
+        # pyright also names ruff's lines (an undefined name): one report a line
+        lint_lines = {m.group(1) for ln in lint if (m := _LINE_OF.search(ln))}
+        lint += [ln for ln in typed
+                 if not ((m := _LINE_OF.search(ln)) and m.group(1) in lint_lines)]
+    return lint + missing
 
 
 _TSC_LINE = re.compile(r"^[^\s(][^(]*\(\d+,\d+\): error TS")
@@ -442,6 +520,69 @@ def _go_errors(path: str, cwd: str) -> "list | None":
     # "./main.go:4:7: …" or "vet: ./main.go:4:7: …" — this file, not other_main.go.
     mine = re.compile(r"(?:^|[\s/])" + re.escape(os.path.basename(path)) + r":\d+:\d+:")
     return [ln for ln in p.stderr.splitlines() if mine.search(ln)]
+
+
+_JAVA_PKG = re.compile(r"^\s*package\s+([\w.]+)\s*;", re.M)
+
+
+def _java_errors(path: str, cwd: str) -> "list | None":
+    """javac on this one file, its package's source root on the sourcepath
+    (classes it uses from the project resolve; nothing else is compiled or
+    written). A dependency javac cannot see is an error before the edit too,
+    so the new-errors filter (runtime/edit_diagnostics) drops it."""
+    javac = shutil.which("javac")
+    if not javac:
+        return None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            src = fh.read()
+    except OSError:
+        return None
+    root = os.path.dirname(os.path.realpath(path))
+    m = _JAVA_PKG.search(src)
+    if m:
+        for _ in m.group(1).split("."):
+            root = os.path.dirname(root)
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="aiforge-javac-") as out:
+        p = _run([javac, "-d", out, "-proc:none", "-implicit:none", "-nowarn",
+                  "-Xlint:none", "-sourcepath", root, os.path.realpath(path)],
+                 root, timeout=_TIMEOUT_S)
+    if p is None:
+        return None
+    if p.returncode == 0:
+        return []
+    me = os.path.realpath(path)
+    out_lines = []
+    rows = (p.stderr or p.stdout).splitlines()
+    for i, ln in enumerate(rows):
+        mm = re.match(r"^(.+?):(\d+): error: (.*)$", ln)
+        if not (mm and os.path.realpath(os.path.join(root, mm.group(1))) == me):
+            continue
+        msg = mm.group(3)
+        # "cannot find symbol" names the symbol on a following line
+        for nxt in rows[i + 1:i + 5]:
+            sym = re.match(r"^\s+(symbol|location):\s+(.*)$", nxt)
+            if sym and sym.group(1) == "symbol":
+                msg += f" ({sym.group(2).strip()})"
+                break
+        out_lines.append(f"{path}:{mm.group(2)}:1: javac: {msg}")
+    return out_lines
+
+
+def _rust_errors(path: str, cwd: str) -> "list | None":
+    """``cargo check`` of the crate holding the file; this file's errors."""
+    cargo = shutil.which("cargo")
+    crate = _find(path, cwd, ("Cargo.toml",))
+    if not cargo or not crate:
+        return None
+    p = _run([cargo, "check", "--quiet", "--message-format", "short"], crate,
+             timeout=120)
+    if p is None:
+        return None
+    rel = os.path.relpath(os.path.realpath(path), os.path.realpath(crate)).replace(os.sep, "/")
+    return [ln for ln in (p.stderr or "").splitlines()
+            if ln.startswith(rel + ":") and ": error" in ln]
 
 
 _FENCE = re.compile(r"^(\s*)(```|~~~)\s*([\w+-]*)")
@@ -579,13 +720,20 @@ def _doc_errors(path: str, cwd: str) -> "list | None":
 
 
 _CHECKERS = {".py": _py_errors, ".pyi": _py_errors, ".ts": _ts_errors, ".tsx": _ts_errors,
-             ".go": _go_errors, ".md": _doc_errors, ".rst": _doc_errors}
+             ".mts": _ts_errors, ".cts": _ts_errors, ".js": _ts_errors, ".jsx": _ts_errors,
+             ".go": _go_errors, ".java": _java_errors, ".rs": _rust_errors,
+             ".md": _doc_errors, ".rst": _doc_errors}
+
+
+def enabled() -> bool:
+    """Both off switches: the older name and ``AIFORGE_CHAT_EDIT_DIAGNOSTICS``."""
+    return _on("AIFORGE_CHAT_POST_EDIT_DIAGNOSTICS") and _on("AIFORGE_CHAT_EDIT_DIAGNOSTICS")
 
 
 def diagnostics(path: str, cwd: str) -> "list | None":
     """Error lines for ``path`` only: empty when clean, None when nothing was
     checked (off, unsupported, the checker missing, failed or timed out)."""
-    if not _on("AIFORGE_CHAT_POST_EDIT_DIAGNOSTICS") or not os.path.isfile(path):
+    if not enabled() or not os.path.isfile(path):
         return None
     check = _CHECKERS.get(os.path.splitext(path)[1].lower())
     if not check:
@@ -598,4 +746,4 @@ def diagnostics(path: str, cwd: str) -> "list | None":
     return None if out is None else out[:MAX_LINES]
 
 
-__all__ = ["MAX_LINES", "diagnostics", "format_file"]
+__all__ = ["MAX_LINES", "diagnostics", "enabled", "format_file"]

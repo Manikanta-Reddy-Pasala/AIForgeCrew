@@ -49,16 +49,91 @@ def post_edit_format(st, files, cwd):
                      "after your edit. Read the lines again before you patch this file.")
 
 
+#: Most files of one write whose "before" errors are taken (a rename_symbol
+#: over a tree is not worth a check per file before it runs).
+_BEFORE_MAX_FILES = 3
+
+
+def snapshot_before(st, name, args, cwd) -> None:
+    """Just before a write runs: the errors its files have now, so the check
+    after it names only the errors the write added (runtime/edit_diagnostics).
+    Cached per file content, so a file's last check is usually its baseline."""
+    from aiforge_core.runtime import edit_diagnostics as ed
+    st.__dict__["pre_edit_diag"] = {}
+    if not writes_files(name, args if isinstance(args, dict) else {}) or not ed.enabled():
+        return
+    named = list(dict.fromkeys(_named_paths(args, None)))
+    if not named or len(named) > _BEFORE_MAX_FILES:
+        return
+    for p in named:
+        full = _full(p, cwd)
+        if ed.checkable(full):
+            st.pre_edit_diag[full] = _quiet(ed.baseline, full, cwd)
+
+
+def _before(st, full):
+    """The file's errors before this step's write; None when not known."""
+    snap = getattr(st, "pre_edit_diag", None) or {}
+    return snap.get(full) if full in snap else None
+
+
+def _tell(st, shown, full, errs, older: int, background: bool = False):
+    """Say the errors (new ones) and hand them to the model after the result."""
+    lead = (f"⚠ {len(errs)} new error(s) in {shown}"
+            + (" (background check)" if background else "") + f" — fix them now: {errs[0][:160]}")
+    yield {"type": "thought", "role": "system", "text": lead}
+    hints = _quiet(_where_defined, errs, full) or []
+    head = ("[automated error check — not the user] Your edit of "
+            f"{shown} introduced these errors" if not background else
+            "[automated error check — not the user] The check of your edit of "
+            f"{shown} finished: it introduced these errors")
+    tail = (f"\n({older} other error(s) were already in the file before your edit — "
+            "not yours to fix unless asked.)" if older else "")
+    text = (head + "; fix them before continuing:\n" + "\n".join(errs)[:1500]
+            + ("\n" + "\n".join(hints) if hints else "") + tail)
+    from ._notes import hold, send
+    # held until the edit's result is written: appended before it, the
+    # note made the edit call look "not run" (see _turn/_notes.py)
+    (send if background else hold)(st, text)
+
+
+def deferred_errors(st, cwd):
+    """At the start of a step: checks that ran past the budget and are done
+    now, for files still as they were checked."""
+    from aiforge_core.runtime import edit_diagnostics as ed
+    said = st.__dict__.setdefault("post_edit_said", {}) if hasattr(st, "__dict__") else {}
+    for shown, full, fresh, all_errs in ed.ready(st):
+        if not fresh:
+            continue
+        key = sorted(_LINE_NO.sub(")", _PLACE.sub("", e)) for e in all_errs)
+        if said.get(full) == key:
+            continue
+        said[full] = key
+        yield from _tell(st, shown, full, fresh[:_MAX_LINES()], len(all_errs) - len(fresh),
+                         background=True)
+
+
+def _MAX_LINES() -> int:
+    from aiforge_core.runtime import post_edit
+    return post_edit.MAX_LINES
+
+
 def post_edit_diagnostics(st, files, cwd):
     """Errors (never style) in the files just written, handed to the model
-    this step. The same errors (wherever the lines moved) are said once; a
-    check that could not run says nothing and forgets nothing."""
-    from aiforge_core.runtime import post_edit
+    this step — only those the edit added when the file's errors before it
+    are known (``snapshot_before``). The same errors (wherever the lines
+    moved) are said once; a check that could not run says nothing and forgets
+    nothing; a check past its time budget is said at the next step."""
+    from aiforge_core.runtime import edit_diagnostics as ed
     said = getattr(st, "post_edit_said", None)
     if said is None:
         said = st.post_edit_said = {}
     for shown, full in files:
-        errs = _quiet(post_edit.diagnostics, full, cwd)
+        errs, pending = _quiet(ed.check, full, cwd) or (None, None)
+        if pending is not None:
+            ed.defer(st, shown, full, pending, _before(st, full))
+            yield {"type": "thought", "role": "system",
+                   "text": f"… checking {shown} for errors in the background"}
         dropped = _quiet(_dropped, st, full) or []
         if dropped:
             errs = [*(errs or []), *dropped]
@@ -83,6 +158,16 @@ def post_edit_diagnostics(st, files, cwd):
         if said.get(full) == key:
             continue
         said[full] = key
+        before = _before(st, full)
+        if before is not None:
+            # the file's errors before the edit are known: name only the new
+            fresh = ed.new_errors(before, errs)
+            if fresh:
+                yield from _tell(st, shown, full, fresh, len(errs) - len(fresh))
+            else:
+                yield {"type": "thought", "role": "system",
+                       "text": f"{shown}: no new errors ({len(errs)} were there before the edit)"}
+            continue
         yield {"type": "thought", "role": "system",
                "text": f"⚠ {len(errs)} error(s) in {shown} — fix them now: {errs[0][:160]}"}
         hints = _quiet(_where_defined, errs, full) or []
@@ -417,4 +502,5 @@ def stale_errors(st, cwd, n=None):
                   + ("\n" + "\n".join(hints) if hints else ""))
 
 
-__all__ = ["edited_files", "post_edit_diagnostics", "post_edit_format", "stale_errors"]
+__all__ = ["deferred_errors", "edited_files", "post_edit_diagnostics", "post_edit_format",
+           "snapshot_before", "stale_errors"]

@@ -20,6 +20,10 @@ Tool arguments:
 - pptx_edit    {{"path": "deck.pptx", "ops": [{{"op": "replace_text", "find": "2025", "replace": "2026"}}, {{"op": "set_bullets", "slide": 2, "bullets": ["..."]}}], "out_path": "new.pptx"}}   (ops: replace_text, set_title, set_bullets, set_notes, add_slide, delete_slide, move_slide, add_image, add_table; all or nothing; add_slide keeps the deck's style)
 - pptx_save_template {{"path": "deck.pptx", "name": "brand", "overwrite": false}}   (save a deck's layouts/theme, not its slides, as a named template for pptx_create)
 - pptx_templates {{}}   (saved deck templates and the built-in style names)
+- notebook_read {{"path": "analysis.ipynb", "cells": "0-5"}}   (a Jupyter notebook as cells: index (0-based), id, type, source, short outputs. Use it for .ipynb — not file_read)
+- notebook_edit {{"path": "analysis.ipynb", "ops": [{{"op": "replace", "index": 2, "source": "df = load()\\ndf.head()"}}, {{"op": "insert", "index": 3, "cell_type": "markdown", "source": "## Results"}}, {{"op": "delete", "cell_id": "a1b2c3d4"}}]}}   (ops: replace (source, or old_text/new_text), insert (index = position, omit to append), delete, set_type, clear_outputs, clear_all_outputs; all or nothing; other cells stay byte-for-byte. Never file_write/file_patch a .ipynb)
+- notebook_run {{"path": "analysis.ipynb", "cells": "0-3"}}   (run code cells in the persistent kernel and save their outputs into the notebook)
+- batch_tools  {{"calls": [{{"tool": "grep", "args": {{"pattern": "def load", "path": "src"}}}}, {{"tool": "read_files", "args": {{"paths": "$1.files"}}}}, {{"tool": "git_log", "args": {{"limit": 5}}}}]}}   (several READ-ONLY lookups in ONE step — use it whenever you need a few independent reads/greps/lists instead of one per step. At most 10 calls; all results come back before your next step. "$N.key" in an arg = call N's result field (1-based); "$1.files" = the files a grep/find matched. Reads only: no writes, no state-changing commands)
 - read_files   {{"paths": ["a.java", "b.java", "c.java"]}}   (read MANY files in ONE call — ALWAYS use this instead of many file_read calls when you need several files; reading one at a time over many turns loses track and stalls)
 - file_write   {{"path": "...", "content": "..."}}      (creates/overwrites; code is syntax-checked before it lands — pass "force": true to override)
                ONLY for a NEW file, or when you are genuinely replacing the whole
@@ -593,4 +597,5 @@ BATCH_READS_RULE = (
     "read_files call); they run together. A write or command that comes first "
     "runs now; one later in that reply is held until your next turn — except "
     "a reply of only file_write/file_patch calls to different files, which "
-    "run in order.")
+    "run in order. Several reads you already know you need (files, greps, "
+    "listings, git log) fit one batch_tools call.")

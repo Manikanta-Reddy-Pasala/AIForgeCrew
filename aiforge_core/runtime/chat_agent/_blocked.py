@@ -23,7 +23,8 @@ _NETWORK_FAIL_RE = re.compile(
     r"proxyerror|407 proxy|max retries exceeded with url",
     re.IGNORECASE)
 _OUTSIDE_TOOLS = frozenset({"run_command", "run_shell", "bash", "shell",
-                            "execute_ipython_cell", "web_fetch", "web_crawl",
+                            "execute_ipython_cell", "notebook_run",
+                            "web_fetch", "web_crawl",
                             "browse", "serve", "watch_until"})
 
 _AVAILABLE = ("what is already here: the repo and files on disk, installed "

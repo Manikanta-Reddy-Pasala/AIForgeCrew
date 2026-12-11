@@ -20,6 +20,8 @@ FILE_WRITE_TOOLS: frozenset[str] = frozenset({
     # canonical
     "file_write", "file_create", "file_patch", "editor", "multi_edit",
     "rename_symbol", "format",
+    # notebooks: cell edits, and a run that writes its outputs back
+    "notebook_edit", "notebook_run",
     # aliases models call, and names other agent stacks use
     "write", "write_file", "create_file", "patch", "apply_patch", "edit",
     "edit_block", "str_replace",
@@ -29,7 +31,7 @@ FILE_WRITE_TOOLS: frozenset[str] = frozenset({
 #: that describe an action ("patched x" vs "wrote x") split on this.
 PATCH_STYLE_TOOLS: frozenset[str] = frozenset({
     "file_patch", "patch", "apply_patch", "edit", "edit_block", "str_replace",
-    "multi_edit",
+    "multi_edit", "notebook_edit",
 })
 
 #: ``editor`` multiplexes read and write on ONE name; only these read.

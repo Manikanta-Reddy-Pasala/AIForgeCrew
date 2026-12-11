@@ -199,6 +199,8 @@ _READ_OBS_TOOLS = frozenset({
     "sonar_report", "blackduck_report",
     # A deck's slides as JSON: a 6k cut stops a few slides in.
     "pptx_read",
+    # A notebook's cells: the same.
+    "notebook_read",
 })
 
 
@@ -257,6 +259,12 @@ def _t_file_read(args: dict, cwd: str) -> dict:
         # not the whole file or its outline from line 1
         from ._tools._code import _t_read_lines
         return _t_read_lines({**args, "path": str(p)}, cwd)
+    if p.suffix.lower() == ".ipynb" and not _wants_full(args):
+        # a notebook as its cells, not a wall of escaped JSON
+        from ._tools._notebook import read_view
+        view = read_view(str(p))
+        if view is not None:
+            return view
     text = p.read_text(encoding="utf-8", errors="replace")
     shaped = _outline_read(str(p), text, args)
     return shaped if shaped is not None else {"ok": True, "content": text}
@@ -345,7 +353,14 @@ def _one_read_block(path: str, cwd: str, per_cap: int) -> tuple[str, bool]:
                            "outline rows — file_read this file for all of them")
         return (f"=== {path} ===\n[{r.get('total_lines')} lines — outline; read a "
                 f"part with file_read symbol or read_lines]\n{rows}"), True
-    txt = str(r.get("content") or "")
+    if isinstance(r.get("cells"), list):     # a notebook, shown as cells
+        txt = "[notebook — cells; edit with notebook_edit]\n" + "\n".join(
+            f"--- cell {c.get('index')} [{c.get('cell_type')}]"
+            + (f" id={c['id']}" if c.get("id") else "") + "\n" + str(c.get("source") or "")
+            + (f"\n[outputs] {c['outputs']}" if c.get("outputs") else "")
+            for c in r["cells"])
+    else:
+        txt = str(r.get("content") or "")
     if len(txt) > per_cap:
         txt = (txt[:per_cap] + f"\n…[truncated {len(txt) - per_cap} chars — "
                "use read_lines for the rest]")
@@ -436,6 +451,10 @@ def _t_file_write(args: dict, cwd: str) -> dict:
     if bad:
         return {"ok": False, "error": "syntax_invalid", "detail": bad,
                 "hint": "fix the syntax, or pass force:true to write anyway"}
+    from ._tools._notebook import text_write_refusal
+    nb_bad = text_write_refusal(p, content, args)
+    if nb_bad:
+        return nb_bad
     # Whether this call MADE the file: the cleanup inventory offers to delete
     # only what a result says was created (runtime/cleanup_detect.py).
     existed = p.exists()
@@ -492,6 +511,10 @@ def _t_file_patch(args: dict, cwd: str) -> dict:
     bad = _syntax_check(str(p), new_body, args)
     if bad:
         return syntax_refusal(str(p), new_body, bad)
+    from ._tools._notebook import text_write_refusal
+    nb_bad = text_write_refusal(p, new_body, args)
+    if nb_bad:
+        return nb_bad
     from aiforge_core.runtime import line_endings
     line_endings.write(p, new_body)
     out = {"ok": True, "path": str(p)}

@@ -443,7 +443,7 @@ CONCURRENT_READS = frozenset({
     # Local lookups. A grep or a git log on a real repo is not instant, and
     # several of them in one reply should not wait on each other.
     "file_read", "read_files", "read_lines", "list_dir", "find", "grep",
-    "git_status", "git_diff", "git_log", "git_blame",
+    "git_status", "git_diff", "git_log", "git_blame", "notebook_read",
 })
 BATCHABLE_READS = CONCURRENT_READS | {
     # These share a connection or a cache, so they join a batch but run one
