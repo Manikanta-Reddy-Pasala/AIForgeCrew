@@ -40,7 +40,7 @@ class _MuteHighFrequencyPolls(logging.Filter):
 
 def _install_access_log_filter() -> None:
     raw = os.environ.get("AIFORGE_ACCESS_LOG_MUTE",
-                         "/api/admin/sync-status,/api/health")
+                         "/api/admin/sync-status,/api/health,/api/complete")
     muted = [s.strip() for s in raw.split(",") if s.strip()]
     if not muted:
         return

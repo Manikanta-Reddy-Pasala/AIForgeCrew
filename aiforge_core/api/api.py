@@ -119,6 +119,7 @@ app = FastAPI(title="AIForge API")
 from aiforge_core.api.routes import admin as _r_admin  # noqa: E402
 from aiforge_core.api.routes import agents as _r_agents  # noqa: E402
 from aiforge_core.api.routes import chat as _r_chat  # noqa: E402
+from aiforge_core.api.routes import complete as _r_complete  # noqa: E402
 from aiforge_core.api.routes import files as _r_files  # noqa: E402
 from aiforge_core.api.routes import groups as _r_groups  # noqa: E402
 from aiforge_core.api.routes import integrations as _r_integrations  # noqa: E402
@@ -144,6 +145,7 @@ app.include_router(_r_integrations.router)
 app.include_router(_r_memory.router)
 app.include_router(_r_agents.router)
 app.include_router(_r_chat.router)
+app.include_router(_r_complete.router)
 app.include_router(_r_tickets.router)
 app.include_router(_r_runtime.router)
 app.include_router(_r_observability.router)

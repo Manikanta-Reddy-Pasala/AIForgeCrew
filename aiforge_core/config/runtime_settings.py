@@ -164,6 +164,10 @@ _SPEC: dict[str, tuple[str, int]] = {
     # (runtime/idle_compact): the model's prompt cache is gone by then, so the
     # next message would re-read the whole transcript. 0 = never.
     "idle_compact_min": ("AIFORGE_IDLE_COMPACT_MIN", 20),
+    # Editor inline completion (llm/autocomplete): the wall-clock budget per
+    # request — past it the answer is empty, never late — and the generation cap.
+    "autocomplete_budget_ms": ("AIFORGE_AUTOCOMPLETE_BUDGET_MS", 1500),
+    "autocomplete_max_tokens": ("AIFORGE_AUTOCOMPLETE_MAX_TOKENS", 64),
 }
 
 # Sanity bounds — reject obviously-bad values from the API/UI so a typo
@@ -199,6 +203,8 @@ _BOUNDS: dict[str, tuple[int, int]] = {
     "llm_parallel": (0, 1024),
     "log_retention_days": (0, 3650),
     "idle_compact_min": (0, 1440),
+    "autocomplete_budget_ms": (100, 30_000),
+    "autocomplete_max_tokens": (8, 512),
 }
 
 

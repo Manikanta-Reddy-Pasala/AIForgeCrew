@@ -25,7 +25,8 @@ _THINKING_ROLES = ("planner", "architect", "reviewer",
 # NON-thinking model. (enhancer/learner were mis-classified as thinking —
 # that's what made them return empty on a reasoning model.)
 _FAST_ROLES = ("enhancer", "learner", "triage", "feedback", "refiner",
-               "title", "summar", "classif", "ctx_", "live_verifier")
+               "title", "summar", "classif", "ctx_", "live_verifier",
+               "autocomplete")
 # Code-generation-heavy roles — a fast non-reasoning coder is better + cheaper.
 _CODER_ROLES = ("doer", "developer", "coder", "implementer", "builder", "tester")
 

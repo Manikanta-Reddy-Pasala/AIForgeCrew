@@ -54,6 +54,7 @@ _ROLE_DESCRIPTIONS = {
     "gap_eval": "Research-completeness critic: drives the bounded re-search loop.",
     "live_verifier": "Boots + exercises the built project against a live-verify recipe.",
     "chat": "The dashboard chat assistant's own model slot (independent of the pipeline).",
+    "autocomplete": "Editor inline completion (ghost text). Pick a small fast model; unset = the chat model.",
 }
 
 _ORCHESTRATOR_ROLES = {"enhancer", "architect", "planner"}
@@ -87,7 +88,7 @@ def _lean_agents_ui() -> bool:
 
 
 def _role_group(role: str) -> str:
-    if role == "chat":
+    if role in ("chat", "autocomplete"):
         return "chat"
     # Lean UI: planner (and verifier/refiner) sit in the single Team group —
     # no separate Orchestrator / Fan-out strips.

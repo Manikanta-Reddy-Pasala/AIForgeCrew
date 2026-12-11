@@ -8,7 +8,7 @@ import { ResponseLanguageCard } from './Settings.LanguageCard';
 
 const ORCH: string[] = ['enhancer', 'architect', 'planner'];
 const MAIN: string[] = ['doer', 'verifier', 'feedback', 'learner', 'refiner',
-                        'researcher', 'triage', 'chat'];
+                        'researcher', 'triage', 'chat', 'autocomplete'];
 // Internal fan-out slots (context gatherers + verifier critics).
 const ADVANCED: string[] = ['ctx_memory', 'ctx_repomap', 'ctx_conventions',
                             'verify_correctness', 'verify_scope', 'verify_risk',
@@ -17,6 +17,7 @@ const ROLE_LABEL: Record<string, string> = {
   enhancer: 'Enhancer', architect: 'Architect', planner: 'Planner',
   doer: 'Doer', verifier: 'Verifier', feedback: 'Feedback', learner: 'Learner',
   refiner: 'Refiner', researcher: 'Researcher', triage: 'Triage', chat: 'Chat',
+  autocomplete: 'Autocomplete (editor)',
   ctx_memory: 'Ctx · memory', ctx_repomap: 'Ctx · repo map',
   ctx_conventions: 'Ctx · conventions', verify_correctness: 'Verify · correctness',
   verify_scope: 'Verify · scope', verify_risk: 'Verify · risk',

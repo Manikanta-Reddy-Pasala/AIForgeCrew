@@ -46,6 +46,9 @@ _ARCHETYPES: tuple[str, ...] = (
     #   validator — final accept/reject verdict on the diff.
     #   memory    — distils transcripts into facts and consolidates briefs.
     "validator", "memory",
+    # Editor inline completion (POST /api/complete, 2026-12-11): a small fast
+    # model of its own; unset, it runs on the chat model.
+    "autocomplete",
 )
 _ROLES = _ARCHETYPES
 

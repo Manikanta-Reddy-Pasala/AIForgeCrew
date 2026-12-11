@@ -51,7 +51,9 @@ def test_defaults(rs, monkeypatch):
         # Logs and evidence older than this are cleaned up (0 = keep all).
         "log_retention_days": 15,
         # Minutes idle before a chat's carried context is compacted.
-        "idle_compact_min": 20}
+        "idle_compact_min": 20,
+        # Editor inline completion: budget per request and generation cap.
+        "autocomplete_budget_ms": 1500, "autocomplete_max_tokens": 64}
 
 
 def test_stale_cave_zero_migrated_to_default(rs, monkeypatch):
