@@ -363,6 +363,11 @@ def record_tokens(role: str | None = None, *, prompt_tokens: int = 0,
         ct = max(0, int(completion_tokens or 0))
         if not pt and not ct:
             return
+        try:   # an agent-as-code run sums its own usage (agent_defs.policy)
+            from aiforge_core.agent_defs.policy import add_tokens as _run_tokens
+            _run_tokens(pt, ct)
+        except Exception:  # noqa: BLE001
+            pass
         ts, sid, epoch = _unpack_token(token, session_id)
         # NO ambient-context fallback, for the reason record_failure documents:
         # re-reading the context at SETTLE time bills a background fold's

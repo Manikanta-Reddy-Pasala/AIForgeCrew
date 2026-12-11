@@ -59,6 +59,15 @@ def start(st, session_id) -> None:
     """Arm the turn state: whether this turn keeps going, and its bounds."""
     st.persist = on(session_id)
     st.persist_used = 0
+    # An agent-as-code run sets its own fresh-start budget (limits.max_fresh_starts).
+    try:
+        from aiforge_core.agent_defs.policy import fresh_starts
+        _budget = fresh_starts()
+    except Exception:  # noqa: BLE001
+        _budget = None
+    if _budget is not None:
+        st.persist = _budget > 0
+        st.persist_limit = _budget
     # The clock is read only for a turn that keeps going: an ordinary turn's
     # timing (and the tests' stepped clock) stays exactly as it was.
     st.persist_t0 = time.monotonic() if st.persist else 0.0
@@ -68,7 +77,8 @@ def may_restart(st) -> bool:
     """True when this turn keeps going and has a fresh start left."""
     if not getattr(st, "persist", False):
         return False
-    if getattr(st, "persist_used", 0) >= retries():
+    _limit = getattr(st, "persist_limit", None)
+    if getattr(st, "persist_used", 0) >= (retries() if _limit is None else _limit):
         return False
     limit = max_s()
     return not limit or time.monotonic() - getattr(st, "persist_t0", time.monotonic()) < limit
@@ -144,7 +154,7 @@ def fresh_start(st, why: str):
         st.convo.append({"role": "user", "content": note})
     yield {"type": "thought", "role": "system",
            "text": f"↻ keep going: {why.rstrip('.')} — fresh start "
-                   f"{st.persist_used}/{retries()}"
+                   f"{st.persist_used}/{getattr(st, 'persist_limit', None) or retries()}"
                    + (" from a handoff" if restarted else "")}
 
 

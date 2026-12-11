@@ -404,6 +404,11 @@ def _gated_action(st, step, name, args, sig, n, cwd, session_id):
         return "continue"
     if step.get("thought"):
         yield {"type": "thought", "text": step["thought"]}
+    # An agent-as-code run's tool allowlist (agent_defs.policy), at call time.
+    from ._turn import _tool_allow
+    _sig = yield from _tool_allow.gate(st, name, args)
+    if _sig == "continue":
+        return "continue"
     _sig = yield from _pre_dispatch_gates(st, name, args, st.readonly_mode,
                                           st.analyze_mode)
     if _sig in ("continue", "handled"):

@@ -232,6 +232,13 @@ def _autonomous_decision(name, args, _destructive_del, verdict=None):
             _danger = _lvl == command_risk.DANGEROUS
         except Exception:  # noqa: BLE001
             _danger = False
+    try:   # an agent-as-code run with approvals: refuse_all
+        from aiforge_core.agent_defs.policy import refuse_all_gated
+        if refuse_all_gated():
+            return {"decision": "reject",
+                    "note": "unattended agent: actions that need approval are refused"}
+    except Exception:  # noqa: BLE001
+        pass
     decision = ({"decision": "reject", "note": "autonomous: dangerous action blocked"}
                 if _danger else
                 {"decision": "approve", "note": "autonomous auto-approve"})

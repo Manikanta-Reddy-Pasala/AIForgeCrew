@@ -32,6 +32,7 @@ MOUNT_ACTIONS = ("add", "rm", "ls", "approve")
 INTEGRATIONS = ("jira", "confluence", "gitlab", "sonar", "blackduck", "email")
 INTEGRATION_ACTIONS = ("ls", "get", "set", "test")
 WORKTREE_ACTIONS = ("add", "ls", "rm")
+AGENT_ACTIONS = ("list", "validate", "run", "eval", "deploy", "runs")
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,19 @@ TOP: tuple[Command, ...] = (
             examples=("aiforge worktree add fix-retry",
                       'aiforge worktree add fix-retry "make the retry test deterministic"',
                       "aiforge worktree ls", "aiforge worktree rm fix-retry")),
+    Command("agents", "<list|validate|run|eval|deploy|runs> [name]",
+            "agents as code: run, evaluate and schedule .aiforge/agents/*.yaml",
+            choices=AGENT_ACTIONS, group="main",
+            long=("Definitions live in <repo>/.aiforge/agents/<name>.yaml (and\n"
+                  "~/.aiforge/agents/); evals in <name>.evals.yaml next to them.\n"
+                  "Everything runs in the sandbox. Flags: --input k=v (repeatable),\n"
+                  "--repeat N, --threshold X, --case NAME, --repo DIR, --json, --no-wait.\n"
+                  "Exit: 0 ok, 1 run failed / evals below threshold, 2 bad definition.\n"
+                  "See docs/AGENTS_AS_CODE.md."),
+            examples=("aiforge agents list", "aiforge agents validate",
+                      "aiforge agents run add-function --input name=slugify",
+                      "aiforge agents eval add-function --repeat 3",
+                      "aiforge agents deploy nightly-triage")),
     Command("sessions", "", "list chats, newest first", group="main",
             examples=("aiforge sessions",)),
     Command("resume", "<id>", "continue a chat by id", arg=ARG_SESSION, group="main",

@@ -1,0 +1,44 @@
+# Agent definition: add a small Python function and pytest tests for it.
+# Run:   aiforge agents run add-function --input func=slugify --input "behaviour=..."
+# Evals: aiforge agents eval add-function --repeat 2
+name: add-function
+description: Add a small Python function and pytest tests for it
+instructions: |
+  In the Python module `{{module}}`, add a function `{{func}}`.
+  What it does: {{behaviour}}
+
+  Also add pytest tests for it in `tests/test_{{func}}.py` (normal input and at
+  least one edge case). Run `python -m pytest -q` and make sure EVERY test
+  passes. Do not change or remove the existing functions.
+inputs:
+  module: {type: string, default: textutils.py}
+  func: {type: string, required: true, pattern: '^[a-z_][a-z0-9_]*$'}
+  behaviour: {type: string, required: true}
+model:
+  role: chat            # the role whose model settings are used
+  # name: q38-coder     # optional: pin a model id for this agent
+tools:
+  allow: [file_read, read_files, read, read_lines, list_dir, find, grep,
+          file_write, file_create, file_patch, editor, multi_edit,
+          run_command, run_tests]
+  deny: [web_fetch, web_crawl, email_send]
+mode: act
+workspace:
+  worktree: false       # with `repo: .` and `worktree: true` each run gets its own git worktree
+limits:
+  max_minutes: 15
+  max_steps: 80
+  max_fresh_starts: 0
+approvals: refuse_dangerous
+outputs:
+  schema:
+    type: object
+    required: [function, test_file, tests_passed]
+    properties:
+      function: {type: string}
+      test_file: {type: string}
+      tests_passed: {type: boolean}
+triggers:
+  manual: true
+  # cron: "0 3 * * 1-5"
+  # webhook: {secret_env: ADD_FUNCTION_HOOK_SECRET}
