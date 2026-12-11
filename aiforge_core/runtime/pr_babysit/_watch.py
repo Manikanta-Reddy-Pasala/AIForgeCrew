@@ -173,13 +173,27 @@ def follow_up_patch(t, brief: str, *, cause: str = "follow_up",
     Returns the metadata patch that turns the requeued run into a PR
     follow-up (same shape as a babysitter fix run, so the run starts from the
     PR head and pushes onto it instead of resetting the ticket branch and
-    rewriting the open PR), or None when the ticket has no active babysit
-    record. A human request does not spend the babysitter's fix budget."""
+    rewriting the open PR), or None when the babysitter is off, the ticket has
+    no active babysit record, or the forge does not say the PR is open
+    (merged/closed since the last pass, or unreadable): then the caller does a
+    plain requeue. A human request does not spend the babysitter's fix
+    budget."""
+    if not _config.enabled():
+        return None
     md = getattr(t, "metadata", None)
     cur = md.get("babysit") if isinstance(md, dict) else None
     if not is_active(cur) or not cur.get("pr_url"):
         return None
+    try:
+        forge = (forge_factory or forge_for)(cur["pr_url"])
+        st = forge.state() if forge is not None else None
+    except Exception as exc:  # noqa: BLE001 — unreadable PR: plain requeue
+        log.info("babysit follow-up: cannot read %s: %s", cur.get("pr_url"), exc)
+        return None
+    if not isinstance(st, dict) or not st.get("ok") or st.get("state") != "open":
+        return None
     bs = dict(cur)
+    bump_rev(bs, cur)
     if not bs.get("head_branch"):
         bs["head_branch"] = getattr(t, "branch", "") or ""
     bs["status"] = "fixing"
