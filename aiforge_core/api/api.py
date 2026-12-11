@@ -40,6 +40,7 @@ from aiforge_core.runtime.background import (
 from aiforge_core.tickets import store as tickets_mod  # noqa: F401  # api.tickets_mod
 
 from ._bind_security import (  # noqa: F401  # used here or by tests
+    _agent_webhook_exempt,
     _api_token,
     _auth_exempt,
     _extract_request_token,
@@ -246,6 +247,8 @@ async def _require_token(request: Request, call_next):
         need_auth
         and request.method != "OPTIONS"          # let CORS preflight through
         and not _auth_exempt(path)
+        and not (request.method == "POST"
+                 and _agent_webhook_exempt(path, request.headers))
     ):
         supplied = _extract_request_token(request)
         ok_token = bool(supplied) and bool(token) and hmac.compare_digest(supplied, token)

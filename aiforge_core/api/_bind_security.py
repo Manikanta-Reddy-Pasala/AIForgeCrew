@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
+import re
 
 from fastapi import Request
 
@@ -259,6 +260,24 @@ def _is_admin_path(path: str) -> bool:
 
 _TRIGGER_WEBHOOK_PATHS = frozenset(
     ("/api/triggers/jira", "/api/triggers/gitlab", "/api/triggers/github"))
+
+
+_AGENT_DEF_RUN = re.compile(r"^/api/agent-defs/[A-Za-z0-9_.-]+/run$")
+
+
+def _agent_webhook_exempt(path: str, headers) -> bool:
+    """An agent-definition webhook (POST /api/agent-defs/{name}/run) carrying
+    its own secret header. The caller (CI, a forge) cannot send the API token;
+    the route itself then REQUIRES that header to match the agent's webhook
+    secret (constant-time). Without the header the run route is an ordinary
+    API call and needs the token like everything else."""
+    if not _AGENT_DEF_RUN.match(path or ""):
+        return False
+    try:
+        from aiforge_core.agent_defs.deploy import SECRET_HEADER
+    except Exception:  # noqa: BLE001
+        return False
+    return bool((headers.get(SECRET_HEADER) or "").strip())
 
 
 def _auth_exempt(path: str) -> bool:
