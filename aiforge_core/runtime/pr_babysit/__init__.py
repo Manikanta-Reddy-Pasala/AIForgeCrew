@@ -32,7 +32,7 @@ from . import _config
 from ._config import enabled
 from ._forge import forge_for, forge_kind, pr_key
 from ._state import ACTIVE, TERMINAL, initial_state, is_active
-from ._watch import Deps, check_ticket
+from ._watch import Deps, check_ticket, follow_up_patch
 
 log = logging.getLogger("aiforge.pr_babysit")
 
@@ -231,7 +231,7 @@ def start() -> None:
                       debounce_s=15.0)
 
 
-__all__ = ["enabled", "after_run", "holds_merge", "register_chat_pr",
+__all__ = ["enabled", "after_run", "follow_up_patch", "holds_merge", "register_chat_pr",
            "find_ticket_for", "watched", "tracked_pr_keys", "tick",
            "get_state", "start", "check_ticket", "Deps", "initial_state",
            "forge_for", "ACTIVE", "TERMINAL"]

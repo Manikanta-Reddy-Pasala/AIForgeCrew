@@ -28,6 +28,7 @@ from ._state import (
     TERMINAL,
     attempts_left,
     handled,
+    is_active,
     mark_handled,
     now_iso,
     record,
@@ -123,15 +124,44 @@ def _start_fix(t, out: _Outcome, forge, *, cause: str, keys: list[str],
     record(bs, f"fix_{cause}", f"fix run {bs['attempts']}/{bs.get('max_attempts')} "
                                f"for {cause}: {', '.join(keys)[:300]}")
     out.status = "todo"
-    out.extra.update({
-        "babysit_fix": {"cause": cause, "brief": brief[:20000],
-                        "pr_url": bs.get("pr_url"),
-                        "head_branch": bs.get("head_branch") or "",
-                        "at": now_iso()},
-        "retry_after": None,
-    })
+    out.extra.update({"babysit_fix": fix_meta(bs, cause, brief),
+                      "retry_after": None})
     out.event = (bs.get("last_action") or {}).get("detail")
     return out
+
+
+def fix_meta(bs: dict, cause: str, brief: str) -> dict:
+    """``metadata.babysit_fix`` for a run that must commit ON TOP of the open
+    PR's branch (workspace starts at its head, push is never forced)."""
+    return {"cause": cause, "brief": (brief or "")[:20000],
+            "pr_url": bs.get("pr_url"),
+            "head_branch": bs.get("head_branch") or "",
+            "at": now_iso()}
+
+
+def follow_up_patch(t, brief: str, *, cause: str = "follow_up") -> "dict | None":
+    """A person asked for more work on a ticket whose PR is being babysat.
+
+    Returns the metadata patch that turns the requeued run into a PR
+    follow-up (same shape as a babysitter fix run, so the run starts from the
+    PR head and pushes onto it instead of resetting the ticket branch and
+    rewriting the open PR), or None when the ticket has no active babysit
+    record. A human request does not spend the babysitter's fix budget."""
+    md = getattr(t, "metadata", None)
+    cur = md.get("babysit") if isinstance(md, dict) else None
+    if not is_active(cur) or not cur.get("pr_url"):
+        return None
+    bs = dict(cur)
+    if not bs.get("head_branch"):
+        bs["head_branch"] = getattr(t, "branch", "") or ""
+    bs["status"] = "fixing"
+    bs["pending"] = {"cause": cause, "keys": [],
+                     "before_sha": bs.get("head_sha") or "", "at": now_iso(),
+                     "comments": []}
+    record(bs, f"fix_{cause}", f"follow-up run requested on the open PR "
+                               f"({bs.get('pr_url')})")
+    return {"babysit": bs, "babysit_fix": fix_meta(bs, cause, brief),
+            "retry_after": None}
 
 
 def _resolve_pending(out: _Outcome, forge) -> None:
@@ -318,4 +348,4 @@ def _pass(t, out: _Outcome, forge, deps: Deps) -> None:
         out.status = "in_review"
 
 
-__all__ = ["Deps", "check_ticket"]
+__all__ = ["Deps", "check_ticket", "fix_meta", "follow_up_patch"]

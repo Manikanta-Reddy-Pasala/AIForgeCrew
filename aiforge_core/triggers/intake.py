@@ -182,6 +182,25 @@ def _link_fields(issue: ExternalIssue) -> dict:
             "project": issue.project, "ref": issue.ref}
 
 
+def _pr_follow_up(ticket, fresh: list[Trigger]) -> dict:
+    """When the ticket's PR is still open and babysat, the requeued run must
+    build on the PR branch (``babysit_fix``), not reset the ticket branch to
+    base and force-push over the PR's commits. Empty patch otherwise."""
+    try:
+        from aiforge_core.runtime import pr_babysit
+    except Exception:  # noqa: BLE001
+        return {}
+    brief = "\n\n".join(
+        f"Follow-up from {t.by or 'a comment'} on the linked issue:\n"
+        f"{t.instruction or '(mentioned without an instruction)'}" for t in fresh)
+    try:
+        return pr_babysit.follow_up_patch(ticket, brief) or {}
+    except Exception as exc:  # noqa: BLE001 — fall back to a plain requeue
+        log.warning("triggers: PR follow-up patch failed for %s: %s",
+                    ticket.identifier, exc)
+        return {}
+
+
 def follow_up(ticket, triggers: list[Trigger],
               issue: "ExternalIssue | None" = None) -> dict:
     """New @mentions on an issue that already has a ticket. ``issue`` fills in
@@ -214,9 +233,10 @@ def follow_up(ticket, triggers: list[Trigger],
                   "asked_at"):
             wb.pop(k, None)
         ext["wb"] = wb
+        patch = {"external": ext, "awaiting_input": False}
+        patch.update(_pr_follow_up(ticket, fresh))
         store.update_status(ticket.id, "todo", role="triggers",
-                            metadata_patch={"external": ext,
-                                            "awaiting_input": False})
+                            metadata_patch=patch)
     else:
         store.patch_fields(ticket.id, metadata_patch={"external": ext})
     return {"action": "requeued" if requeue else "updated",

@@ -207,6 +207,52 @@ def test_follow_up_mention_requeues_a_done_ticket_and_says_so_again(env, wire):
     assert len(store.list_tickets(None, None, None, 50)) == 1
 
 
+def _babysat(t, status="in_review", pr="https://github.com/acme/app/pull/4",
+             head="aiforge/ENG-1"):
+    from aiforge_core.runtime.pr_babysit import initial_state
+    bs = initial_state(pr, head_branch=head)
+    bs["head_sha"] = "abc123"
+    store.patch_fields(t.id, metadata_patch={"babysit": bs, "pr_url": pr})
+    store.update_status(t.id, status)
+    return store.get(t.id)
+
+
+@pytest.mark.parametrize("status,bs_status", [("in_review", "watching"),
+                                              ("done", "ready")])
+def test_follow_up_on_a_babysat_pr_builds_on_the_pr_branch(env, wire, status,
+                                                           bs_status):
+    fake, t = _setup(wire)
+    store.update_status(t.id, "in_progress")
+    t = _babysat(t, status)
+    if bs_status != "watching":
+        bs = dict(t.metadata["babysit"], status=bs_status)
+        store.patch_fields(t.id, metadata_patch={"babysit": bs})
+    fake.add_comment("ENG-1", fakes.jira_user("alice"), "@aiforge also cover the API",
+                     created="2030-01-02T00:00:00.000+0000")
+    t = _poll()
+    assert t.status == "todo"
+    fix = t.metadata.get("babysit_fix")
+    assert fix and fix["head_branch"] == "aiforge/ENG-1"
+    assert fix["pr_url"] == "https://github.com/acme/app/pull/4"
+    assert fix["cause"] == "follow_up" and "also cover the API" in fix["brief"]
+    bs = t.metadata["babysit"]
+    assert bs["status"] == "fixing" and bs["pending"]["before_sha"] == "abc123"
+    assert bs["attempts"] == 0          # a human ask spends no fix budget
+
+
+def test_follow_up_after_the_pr_merged_is_a_plain_requeue(env, wire):
+    fake, t = _setup(wire)
+    store.update_status(t.id, "in_progress")
+    t = _babysat(t, "done")
+    bs = dict(t.metadata["babysit"], status="merged")
+    store.patch_fields(t.id, metadata_patch={"babysit": bs})
+    fake.add_comment("ENG-1", fakes.jira_user("alice"), "@aiforge next step",
+                     created="2030-01-02T00:00:00.000+0000")
+    t = _poll()
+    assert t.status == "todo" and not t.metadata.get("babysit_fix")
+    assert t.metadata["babysit"]["status"] == "merged"
+
+
 def test_follow_up_on_running_ticket_appends_without_requeue(env, wire):
     fake, t = _setup(wire)
     store.update_status(t.id, "in_progress")
