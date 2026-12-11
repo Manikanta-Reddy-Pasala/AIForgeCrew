@@ -89,35 +89,68 @@ def prepare_workspace(defn: AgentDef, run_id: str, cwd: str | None) -> tuple[str
     return str(ws), None
 
 
-def cleanup_worktree(repo: str, wt: str) -> dict:
-    """Remove a run's worktree (``git worktree remove --force`` + prune).
-    Returns ``{"removed", "head"}``: ``head`` is the commit the worktree was
-    on, so work committed in it can still be found (``git show <head>``)."""
-    head = None
+def _git(args: list[str], timeout: int = 60) -> subprocess.CompletedProcess | None:
     try:
-        p = subprocess.run(["git", "-C", wt, "rev-parse", "HEAD"],
-                           capture_output=True, text=True, timeout=30)
-        head = p.stdout.strip() or None if p.returncode == 0 else None
+        return subprocess.run(["git", *args], capture_output=True, text=True,
+                              timeout=timeout)
     except (OSError, subprocess.SubprocessError):
-        pass
-    removed = False
-    try:
-        res = subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", wt],
-                             capture_output=True, text=True, timeout=120)
-        removed = res.returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        pass
-    if not removed and Path(wt).exists():
-        # git refused (a locked or half-made tree): drop the files, prune below
+        return None
+
+
+def worktree_head(wt: str) -> str | None:
+    p = _git(["-C", wt, "rev-parse", "HEAD"], timeout=30)
+    return (p.stdout.strip() or None) if p is not None and p.returncode == 0 else None
+
+
+def worktree_is_dirty(wt: str) -> bool:
+    """True when the worktree holds uncommitted or untracked changes. A tree
+    git cannot read counts as dirty: keeping it is the safe side."""
+    if not Path(wt).exists():
+        return False
+    p = _git(["-C", wt, "status", "--porcelain", "--untracked-files=all"])
+    if p is None or p.returncode != 0:
+        return True
+    return bool(p.stdout.strip())
+
+
+def run_ref(run_id: str) -> str:
+    return f"refs/aiforge/agent-runs/{run_id}"
+
+
+def cleanup_worktree(repo: str, wt: str, *, run_id: str | None = None,
+                     base: str | None = None) -> dict:
+    """Remove a run's worktree when it is clean (``git worktree remove`` +
+    prune). Returns ``{"removed", "head", "kept_dirty", "ref"}``.
+
+    * A worktree with uncommitted or untracked changes is KEPT (``kept_dirty``)
+      so a run's unsaved edits are never thrown away.
+    * When the run made commits (``head`` differs from ``base``) and a
+      ``run_id`` is given, ``refs/aiforge/agent-runs/<run_id>`` is pointed at
+      ``head`` first, so the commits are not garbage-collected."""
+    head = worktree_head(wt)
+    out = {"removed": False, "head": head, "kept_dirty": False, "ref": None}
+    if worktree_is_dirty(wt):
+        out["kept_dirty"] = True
+        return out
+    if head and run_id and head != base:
+        ref = run_ref(run_id)
+        p = _git(["-C", repo, "update-ref", ref, head], timeout=30)
+        if p is not None and p.returncode == 0:
+            out["ref"] = ref
+        else:
+            # Without a ref the commits could be gc'd: keep the tree instead.
+            return out
+    res = _git(["-C", repo, "worktree", "remove", wt], timeout=120)
+    removed = res is not None and res.returncode == 0
+    if not removed and Path(wt).exists() and not worktree_is_dirty(wt):
+        # git refused (a locked or half-made tree) but nothing is unsaved:
+        # drop the files, prune below
         import shutil
         shutil.rmtree(wt, ignore_errors=True)
         removed = not Path(wt).exists()
-    try:
-        subprocess.run(["git", "-C", repo, "worktree", "prune"],
-                       capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return {"removed": removed, "head": head}
+    _git(["-C", repo, "worktree", "prune"])
+    out["removed"] = removed
+    return out
 
 
 def execute(defn: AgentDef, inputs: dict | None = None, *, cwd: str | None = None,
@@ -166,6 +199,8 @@ def execute(defn: AgentDef, inputs: dict | None = None, *, cwd: str | None = Non
     try:
         work_cwd, wt = prepare_workspace(defn, run_id, cwd)
         rec["workspace"], rec["worktree"] = work_cwd, wt
+        if wt:
+            rec["worktree_base"] = worktree_head(wt)
         runs.save(rec)
         prompt = build_prompt(defn, values, work_cwd)
         chat = chat_fn or _default_chat
@@ -219,10 +254,17 @@ def execute(defn: AgentDef, inputs: dict | None = None, *, cwd: str | None = Non
             _LIVE.pop(run_id, None)
         if wt and not defn.keep_worktree and defn.workspace_repo:
             # A per-run worktree is scratch space: one left behind per run
-            # fills the disk and pins a `git worktree` entry in the repo.
-            res = cleanup_worktree(defn.workspace_repo, wt)
+            # fills the disk and pins a `git worktree` entry in the repo. A
+            # tree with unsaved edits is kept; commits get a ref first.
+            res = cleanup_worktree(defn.workspace_repo, wt, run_id=run_id,
+                                   base=rec.get("worktree_base"))
             rec["worktree_removed"] = res["removed"]
             rec["worktree_head"] = res["head"]
+            if res["ref"]:
+                rec["worktree_ref"] = res["ref"]
+            if res["kept_dirty"]:
+                rec["worktree_kept_dirty"] = True
+                rec["worktree_path"] = wt
 
     rec["final"] = final
     rec["blocked_tools"] = list(pol.blocked)

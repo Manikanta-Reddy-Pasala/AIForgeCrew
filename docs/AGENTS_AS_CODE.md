@@ -40,7 +40,10 @@ mode: act                          # act | plan (read-only)
 workspace:
   repo: .                          # run in this repo (relative to the repo root)
   worktree: true                   # ...in a fresh `git worktree --detach` per run,
-                                   # removed when the run ends (record: worktree_head)
+                                   # removed when the run ends if it is clean
+                                   # (record: worktree_head; commits kept under
+                                   # refs/aiforge/agent-runs/<run_id>). A tree with
+                                   # uncommitted edits is kept: worktree_kept_dirty
   # keep_worktree: true            # keep it after the run instead
 limits:
   max_minutes: 15                  # wall clock: the loop is stopped, then cut off

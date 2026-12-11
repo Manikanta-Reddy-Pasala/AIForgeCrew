@@ -242,7 +242,7 @@ def _worktrees(r):
     return [ln for ln in out.splitlines() if ln.startswith("worktree ")]
 
 
-def test_worktree_workspace_is_removed_after_the_run(cfg, tmp_path):
+def test_clean_worktree_is_removed_after_the_run(cfg, tmp_path):
     from pathlib import Path
     r = _git_repo(tmp_path)
     write_def(r, "wt", "name: wt\ninstructions: x\nworkspace: {repo: ., worktree: true}\n")
@@ -250,21 +250,34 @@ def test_worktree_workspace_is_removed_after_the_run(cfg, tmp_path):
     seen = {}
 
     def chat(messages, **kw):
-        cwd = Path(kw["cwd"])
-        seen["a"] = (cwd / "a.txt").exists()
-        (cwd / "new.txt").write_text("n")
+        seen["a"] = (Path(kw["cwd"]) / "a.txt").exists()
         yield {"type": "message", "text": "done"}
         yield {"type": "done"}
     rec = runner.execute(d, {}, chat_fn=chat)
     assert rec["status"] == "succeeded" and rec["worktree"] and seen["a"]
-    assert not (r / "new.txt").exists()
     assert rec["worktree_removed"] is True and len(rec["worktree_head"]) == 40
+    assert "worktree_kept_dirty" not in rec and "worktree_ref" not in rec
     assert not Path(rec["worktree"]).exists()
     assert len(_worktrees(r)) == 1                      # only the main checkout
     assert runs.get(rec["id"])["worktree_removed"] is True
 
 
-def test_worktree_is_removed_when_the_run_fails(cfg, tmp_path):
+def test_dirty_worktree_is_kept_after_a_successful_run(cfg, tmp_path):
+    from pathlib import Path
+    r = _git_repo(tmp_path)
+    write_def(r, "wt", "name: wt\ninstructions: x\nworkspace: {repo: ., worktree: true}\n")
+    d = schema.load("wt", str(r))
+    rec = runner.execute(d, {}, chat_fn=fake_chat({"new.txt": "n"}))
+    assert rec["status"] == "succeeded"
+    assert rec["worktree_removed"] is False and rec["worktree_kept_dirty"] is True
+    assert rec["worktree_path"] == rec["worktree"]
+    assert (Path(rec["worktree"]) / "new.txt").read_text() == "n"
+    assert not (r / "new.txt").exists()
+    assert len(_worktrees(r)) == 2
+    assert runs.get(rec["id"])["worktree_kept_dirty"] is True
+
+
+def test_dirty_worktree_is_kept_when_the_run_fails(cfg, tmp_path):
     from pathlib import Path
     r = _git_repo(tmp_path)
     write_def(r, "wt", "name: wt\ninstructions: x\nworkspace: {repo: ., worktree: true}\n")
@@ -276,8 +289,35 @@ def test_worktree_is_removed_when_the_run_fails(cfg, tmp_path):
         yield  # pragma: no cover
     rec = runner.execute(d, {}, chat_fn=chat)
     assert rec["status"] == "failed" and "model crashed" in rec["error"]
-    assert rec["worktree_removed"] is True and not Path(rec["worktree"]).exists()
-    assert len(_worktrees(r)) == 1
+    assert rec["worktree_kept_dirty"] is True
+    assert (Path(rec["worktree"]) / "dirty.txt").exists()
+
+
+def test_committed_worktree_gets_a_ref_before_removal(cfg, tmp_path):
+    import subprocess
+    from pathlib import Path
+    r = _git_repo(tmp_path)
+    write_def(r, "wt", "name: wt\ninstructions: x\nworkspace: {repo: ., worktree: true}\n")
+    d = schema.load("wt", str(r))
+
+    def chat(messages, **kw):
+        cwd = kw["cwd"]
+        (Path(cwd) / "c.txt").write_text("committed")
+        subprocess.run(["git", "-C", cwd, "add", "."], check=True)
+        subprocess.run(["git", "-C", cwd, "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-qm", "work"], check=True)
+        yield {"type": "message", "text": "done"}
+    rec = runner.execute(d, {}, chat_fn=chat)
+    assert rec["status"] == "succeeded" and rec["worktree_removed"] is True
+    assert rec["worktree_head"] != rec["worktree_base"]
+    ref = rec["worktree_ref"]
+    assert ref == f"refs/aiforge/agent-runs/{rec['id']}"
+    got = subprocess.run(["git", "-C", str(r), "rev-parse", ref], capture_output=True,
+                         text=True, check=True).stdout.strip()
+    assert got == rec["worktree_head"]
+    show = subprocess.run(["git", "-C", str(r), "show", f"{ref}:c.txt"],
+                          capture_output=True, text=True, check=True).stdout
+    assert show == "committed"
 
 
 def test_keep_worktree_leaves_it_in_place(cfg, tmp_path):
