@@ -50,9 +50,11 @@ What this is NOT — and the docs must not claim otherwise:
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
+import threading
 from urllib.parse import urlsplit
 
 from ._egress_cmd import (  # noqa: F401  # re-exported
@@ -311,6 +313,38 @@ def attended() -> bool:
         return False
 
 
+_SYSTEM_WRITE = threading.local()
+
+
+@contextlib.contextmanager
+def system_write(reason: str):
+    """Mark the integration writes made inside this block as the operator's
+    own, configured, system writes — not the model's.
+
+    The unattended-write rule below exists so an autonomous MODEL cannot post
+    to Jira or send mail with nobody watching. A few writes are not the model
+    acting at all: the assign-to-agent triggers post fixed status comments
+    ("work started", the PR link, "done") back on the issue an operator
+    enabled them for, in Settings, per source. Those would always be refused
+    here, because the poller is by definition unattended.
+
+    Narrow on purpose: thread-local (a chat or pipeline thread never inherits
+    it), integration class only, and the host still has to be a configured,
+    WRITABLE integration host — this lifts the attendance check and nothing
+    else. ``reason`` is logged so an audit can see who used it.
+    """
+    prev = getattr(_SYSTEM_WRITE, "reason", None)
+    _SYSTEM_WRITE.reason = reason or "system"
+    try:
+        yield
+    finally:
+        _SYSTEM_WRITE.reason = prev
+
+
+def _system_write_active(kind: str) -> bool:
+    return kind == "integration" and bool(getattr(_SYSTEM_WRITE, "reason", None))
+
+
 def allow(kind: str, url: str = "", *, method: str = "GET",
           upload: bool = False) -> dict | None:
     """``None`` when this may go out, else the refusal to hand back.
@@ -346,7 +380,8 @@ def allow(kind: str, url: str = "", *, method: str = "GET",
                          "receives data has to be configured as an integration."
                          )}
     if (is_write and kind in _ATTENDED_WRITE_CLASSES and not attended()
-            and not _env_true("AIFORGE_UNATTENDED_WRITES")):
+            and not _env_true("AIFORGE_UNATTENDED_WRITES")
+            and not (not upload and _system_write_active(kind))):
         # The gap this closes: approval is honoured in interactive chat, but an
         # autonomous run has no approver, so tool_gate degrades ASK to allow and
         # a pipeline could post to Jira or send mail with nobody watching.
@@ -464,4 +499,4 @@ def check(url: str = "") -> dict | None:
 
 __all__ = ["allow", "attended", "check", "class_off", "command_refusal",
            "fetch_allowed", "hard_off", "host_allowed", "is_local_host",
-           "looks_like_search", "urls_in_command"]
+           "looks_like_search", "system_write", "urls_in_command"]

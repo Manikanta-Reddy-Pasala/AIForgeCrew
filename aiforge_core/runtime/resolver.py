@@ -8,6 +8,11 @@ producing a PR via :mod:`git_pr`.
 Designed as a thin polling loop — invoke from cron or systemd timer
 (``aiforge-resolver.timer``). No webhook server; KISS.
 
+The general form of this — Jira / GitLab / GitHub, label OR assignment OR an
+``@aiforge`` comment, webhooks, and status comments back on the issue — is
+:mod:`aiforge_core.triggers` (Settings → Triggers). This module keeps working
+as before and shares its ticket identifiers, so the two never duplicate.
+
 Env knobs:
 
 * ``AIFORGE_RESOLVER_GH_REPO``  — ``owner/repo`` to watch.
@@ -97,16 +102,21 @@ def issue_to_ticket(
     }
 
 
-def _identifier_for(issue_url: str) -> str:
+def _identifier_for(issue_url: str, prefix: str = "GH") -> str:
     """A ticket identifier that is the same every poll for the same issue, so
     the store's unique identifier is what stops a second import — including
     after the first ticket is done while the issue is still open. The slug is
     for people; the hash of the full URL keeps ``a-b/c`` and ``a/b-c`` (or two
-    hosts) apart. Lowercase, so a slug never looks like a Jira key."""
-    path = re.sub(r"^https?://[^/]+/", "", issue_url).replace("/issues/", "-")
+    hosts) apart. Lowercase, so a slug never looks like a Jira key.
+
+    ``prefix`` names the tracker (GH / GL / JI); the assign-to-agent triggers
+    (``aiforge_core.triggers``) use the same rule, so an issue imported by this
+    resolver and later triggered there lands on the SAME ticket."""
+    path = re.sub(r"^https?://[^/]+/", "", issue_url)
+    path = path.replace("/-/issues/", "-").replace("/issues/", "-")
     slug = re.sub(r"[^a-z0-9]+", "-", path.lower()).strip("-")[:60].rstrip("-")
     digest = hashlib.sha1(issue_url.encode("utf-8"), usedforsecurity=False).hexdigest()[:8]
-    return f"GH-{slug}-{digest}"
+    return f"{prefix}-{slug}-{digest}"
 
 
 def resolve_once(

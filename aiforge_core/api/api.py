@@ -79,6 +79,7 @@ from ._startup import (  # noqa: F401  # re-exported
     _run_memory_migrations,
     _start_daily_reindex,
     _start_jobs_scheduler,
+    _start_triggers,
 )
 from ._ui_serving import (  # noqa: F401  # used here or by tests
     _DIST,
@@ -133,6 +134,7 @@ from aiforge_core.api.routes import rules as _r_rules  # noqa: E402
 from aiforge_core.api.routes import runtime as _r_runtime  # noqa: E402
 from aiforge_core.api.routes import sync as _r_sync  # noqa: E402
 from aiforge_core.api.routes import tickets as _r_tickets  # noqa: E402
+from aiforge_core.api.routes import triggers as _r_triggers  # noqa: E402
 
 app.include_router(_r_jobs.router)
 app.include_router(_r_repos.router)
@@ -141,6 +143,7 @@ app.include_router(_r_library.router)
 app.include_router(_r_rules.router)
 app.include_router(_r_mcp.router)
 app.include_router(_r_integrations.router)
+app.include_router(_r_triggers.router)
 app.include_router(_r_memory.router)
 app.include_router(_r_agents.router)
 app.include_router(_r_chat.router)
@@ -170,6 +173,7 @@ for _startup_step in (
         _reassign_agents_on_boot,
         _run_memory_migrations,
         _start_jobs_scheduler,
+        _start_triggers,
         _start_daily_reindex,
 ):
     # app.router: Starlette 1.x dropped app.add_event_handler; this is what
