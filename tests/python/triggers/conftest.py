@@ -44,6 +44,10 @@ def env(monkeypatch, tmp_path):
     be.ensure_schema()
     monkeypatch.setattr(backend_factory, "_BACKEND", be)
 
+    # Trust answers are cached per process; every test starts clean.
+    from aiforge_core.triggers import trust
+    trust.clear()
+
     # Webhook work runs inline.
     from aiforge_core.triggers import service
     monkeypatch.setattr(service, "_spawn", lambda fn, name: fn())

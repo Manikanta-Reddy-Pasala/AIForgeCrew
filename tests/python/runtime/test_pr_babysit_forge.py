@@ -47,6 +47,15 @@ M = {"author_association": "COLLABORATOR"}
 def _gh(pr=None, reviews=None, **extra):
     routes = {f"{R}/pulls/7": pr or _pr(), f"{R}/pulls/7/reviews": reviews or []}
     routes.update(extra)
+    # A COLLABORATOR is permission-checked too; unless a test says otherwise
+    # the fake gives them write.
+    for v in list(routes.values()):
+        for item in (v if isinstance(v, list) else []):
+            if (isinstance(item, dict)
+                    and item.get("author_association") == "COLLABORATOR"):
+                login = (item.get("user") or {}).get("login")
+                routes.setdefault(f"{R}/collaborators/{login}/permission",
+                                  {"permission": "write"})
     return FakeGh(routes)
 
 
@@ -168,7 +177,8 @@ def test_github_comments_drop_bots_and_aiforge_posts():
 def test_github_paginated_lists_are_joined():
     fake = _gh(**{f"{R}/issues/7/comments":
                   '[{"id": 1, "user": {"login": "a"}, "body": "x", "author_association": "OWNER"}]'
-                  '[{"id": 2, "user": {"login": "b"}, "body": "y", "author_association": "COLLABORATOR"}]'})
+                  '[{"id": 2, "user": {"login": "b"}, "body": "y", "author_association": "COLLABORATOR"}]',
+                  f"{R}/collaborators/b/permission": {"permission": "write"}})
     keys = [c["key"] for c in F.GitHubForge(GH, runner=fake).comments()]
     assert keys == ["issue:1", "issue:2"]
 
@@ -350,7 +360,8 @@ def test_github_untrusted_comments_are_ignored(no_allowlist):
                 "state": "COMMENTED", "author_association": "MEMBER"}]
     fake = _gh(reviews=reviews, **{f"{R}/issues/7/comments": issue,
                                    f"{R}/pulls/7/comments": inline,
-                                   f"{R}/collaborators/m/permission": {"permission": "write"}})
+                                   f"{R}/collaborators/m/permission": {"permission": "write"},
+                                   f"{R}/collaborators/c/permission": {"permission": "write"}})
     keys = [c["key"] for c in F.GitHubForge(GH, runner=fake).comments()]
     assert keys == ["issue:1", "inline:11", "review:21"]
 
@@ -461,3 +472,15 @@ def test_gitlab_allowlist_skips_the_member_lookup(monkeypatch):
     fake = _gl(**{f"{GL_BASE}/discussions": discs})
     assert [c["key"] for c in F.GitLabForge(GL, request=fake).comments()] == ["note:3"]
     assert not any("/members/" in c[1] for c in fake.calls)
+
+
+def test_github_read_only_collaborator_is_not_trusted(no_allowlist):
+    """An outside collaborator may have read access only: COLLABORATOR is
+    checked against the repo permission API like MEMBER."""
+    col = {"author_association": "COLLABORATOR"}
+    issue = [{"id": 1, "user": {"login": "ro"}, "body": "a", **col},
+             {"id": 2, "user": {"login": "rw"}, "body": "b", **col}]
+    fake = _gh(**{f"{R}/issues/7/comments": issue,
+                  f"{R}/collaborators/ro/permission": {"permission": "read"},
+                  f"{R}/collaborators/rw/permission": {"permission": "write"}})
+    assert [c["key"] for c in F.GitHubForge(GH, runner=fake).comments()] == ["issue:2"]

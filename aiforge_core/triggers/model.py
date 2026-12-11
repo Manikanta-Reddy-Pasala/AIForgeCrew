@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Callable
 
 SOURCES = ("jira", "gitlab", "github")
 
@@ -32,10 +33,21 @@ class ExternalComment:
     author: ExternalUser
     body: str
     created: str = ""          # ISO-8601 as the tracker sent it
-    # Does the tracker vouch for the author (GitHub author_association
-    # OWNER/MEMBER/COLLABORATOR)? None = the tracker does not say (Jira and
-    # GitLab only let project members comment on a private project anyway).
+    # May the author write to the project? None = the tracker does not say
+    # (Jira). GitHub and GitLab set ``trust_check`` instead: it asks the
+    # tracker (repo permission / project access level) only when a comment
+    # could actually start work, and the answer is kept in ``trusted``.
     trusted: "bool | None" = None
+    trust_check: "Callable[[], bool] | None" = field(
+        default=None, repr=False, compare=False)
+
+    def is_trusted(self) -> "bool | None":
+        if self.trusted is None and self.trust_check is not None:
+            try:
+                self.trusted = bool(self.trust_check())
+            except Exception:  # noqa: BLE001 — a failed lookup is untrusted
+                self.trusted = False
+        return self.trusted
 
     @property
     def created_dt(self) -> "datetime | None":

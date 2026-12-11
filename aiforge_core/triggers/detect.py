@@ -64,13 +64,14 @@ def author_allowed(c: ExternalComment, cfg: dict) -> bool:
     """May this comment's author start or steer work?
 
     ``allowed_authors`` (when set) is the whole answer. Otherwise a tracker
-    that vouches (GitHub's author association) must not have said no — on a
-    public GitHub repo a drive-by commenter cannot put the agent to work."""
+    that can say who may write (GitHub repo permission, GitLab project access
+    level) must say yes — on a public repo or project a drive-by commenter,
+    or an org member with read access only, cannot put the agent to work."""
     allowed = {str(a).strip().lower() for a in (cfg.get("allowed_authors") or [])
                if str(a).strip()}
     if allowed:
         return c.author.matches(allowed)
-    return c.trusted is not False
+    return c.is_trusted() is not False
 
 
 def _after(c: ExternalComment, baseline: "datetime | None") -> bool:
@@ -91,11 +92,12 @@ def detect(issue: ExternalIssue, cfg: dict, bots: set[str], *,
     if label and any(str(lb).strip().lower() == label for lb in issue.labels):
         out.append(Trigger(kind="label"))
     for c in issue.comments:
-        if (str(c.id) in handled or is_ours(c, bots) or not _after(c, baseline)
-                or not author_allowed(c, cfg)):
+        if str(c.id) in handled or is_ours(c, bots) or not _after(c, baseline):
             continue
         instr = mention_instruction(c.body, cfg.get("keyword") or "")
-        if instr is None:
+        # The author check last: it may ask the tracker, so only for a
+        # comment that would otherwise start work.
+        if instr is None or not author_allowed(c, cfg):
             continue
         out.append(Trigger(kind="mention", by=c.author.display or
                            (c.author.ids[0] if c.author.ids else ""),

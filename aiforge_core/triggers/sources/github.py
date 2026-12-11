@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 
+from aiforge_core.triggers import trust
 from aiforge_core.triggers.model import (
     ExternalComment, ExternalIssue, ExternalUser,
 )
@@ -19,9 +20,6 @@ from aiforge_core.triggers.sources.base import (
 )
 
 _DEFAULT_API = "https://api.github.com"
-# On a public repo anyone can comment; only these may start work by @mention
-# (unless the source names its own allowed_authors).
-_TRUSTED = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 
 
 def github_conf() -> dict:
@@ -153,12 +151,20 @@ class GithubSource(Source):
             out.extend(ExternalComment(id=str(c.get("id")), author=_user(c.get("user")),
                                        body=str(c.get("body") or ""),
                                        created=str(c.get("created_at") or ""),
-                                       trusted=str(c.get("author_association") or "")
-                                       in _TRUSTED)
+                                       trust_check=self._trust_check(ref, c))
                        for c in data if isinstance(c, dict))
             if len(data) < 100:
                 break
         return out
+
+    def _trust_check(self, ref, c: dict):
+        """On a public repo anyone can comment: only someone with write
+        access may start work by @mention (see ``triggers.trust``)."""
+        repo = str(ref.get("repo") or "")
+        login = str((c.get("user") or {}).get("login") or "")
+        assoc = str(c.get("author_association") or "")
+        base = self.base()
+        return lambda: trust.github_can_write(self._req, base, repo, login, assoc)
 
     def check_project(self, project):
         r = self._req("GET", f"/repos/{project}")

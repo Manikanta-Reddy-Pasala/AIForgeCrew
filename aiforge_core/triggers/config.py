@@ -32,7 +32,8 @@ DEFAULTS: dict = {
     # no project and the runner's routing (AIFORGE_PROJECT_ROUTES) picks one.
     "project_map": {},
     # Who may start work by @mention or answer a question. Empty = anyone the
-    # tracker lets comment (on GitHub: owners, members and collaborators only).
+    # tracker lets comment who can also write to the project (GitHub: write
+    # permission on the repo; GitLab: Developer access or above).
     "allowed_authors": [],
     "interval_s": 60,
     "writeback": True,

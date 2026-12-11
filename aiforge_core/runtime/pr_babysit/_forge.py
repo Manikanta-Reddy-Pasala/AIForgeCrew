@@ -52,10 +52,11 @@ _GH_GREEN = {"success", "neutral", "skipped"}
 # commits and pushes, so only people who could push themselves count:
 # GitHub ``author_association`` (present on issue comments, review comments
 # and reviews) and GitLab project access level >= Developer (30). GitHub
-# ``MEMBER`` only means "member of the org", not "may write to this repo", so
-# a MEMBER is checked against the repo permission API.
-_GH_TRUSTED = frozenset({"OWNER", "COLLABORATOR"})
-_GH_CHECK_PERMISSION = frozenset({"MEMBER"})
+# ``MEMBER`` only means "member of the org" and ``COLLABORATOR`` may be a
+# read-only outside collaborator, so both are checked against the repo
+# permission API.
+_GH_TRUSTED = frozenset({"OWNER"})
+_GH_CHECK_PERMISSION = frozenset({"MEMBER", "COLLABORATOR"})
 _GH_WRITE_PERMISSIONS = frozenset({"admin", "maintain", "write"})
 _GL_MIN_ACCESS = 30
 
@@ -181,7 +182,7 @@ class GitHubForge:
         return f"repos/{self.owner}/{self.repo}"
 
     def _trusted(self, item: dict) -> bool:
-        """OWNER / COLLABORATOR or the env allowlist; a MEMBER (org member)
+        """OWNER or the env allowlist; a MEMBER (org member) or COLLABORATOR
         only with admin/maintain/write on this repo. A failed lookup is
         untrusted."""
         login = ((item.get("user") or {}).get("login") or "")

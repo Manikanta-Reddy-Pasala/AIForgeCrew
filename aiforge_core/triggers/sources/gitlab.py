@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import urllib.parse
 
+from aiforge_core.triggers import trust
 from aiforge_core.triggers.model import (
     ExternalAttachment, ExternalComment, ExternalIssue, ExternalUser,
 )
@@ -141,11 +142,21 @@ class GitlabSource(Source):
             data = r.get("data") if isinstance(r.get("data"), list) else []
             out.extend(ExternalComment(id=str(n.get("id")), author=_user(n.get("author")),
                                        body=str(n.get("body") or ""),
-                                       created=str(n.get("created_at") or ""))
+                                       created=str(n.get("created_at") or ""),
+                                       trust_check=self._trust_check(ref, n))
                        for n in data if isinstance(n, dict) and not n.get("system"))
             if len(data) < 100:
                 break
         return out
+
+    def _trust_check(self, ref, n: dict):
+        """A public project lets anyone comment: only Developer access or
+        above may start work by @mention (see ``triggers.trust``)."""
+        project = str(ref.get("project") or "")
+        uid = (n.get("author") or {}).get("id")
+        base = self.base()
+        return lambda: trust.gitlab_can_write(self._req, base, project,
+                                              _enc(project), uid)
 
     def check_project(self, project):
         r = self._req("GET", f"/projects/{_enc(project)}")

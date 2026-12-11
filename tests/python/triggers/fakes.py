@@ -138,6 +138,9 @@ class FakeGitlab(Fake):
         self.issues: dict[tuple[str, int], dict] = {}
         self.notes: dict[tuple[str, int], list[dict]] = {}
         self.list_params: list[dict] = []
+        # user id -> project access level; missing = Developer (30).
+        # None = not a member (404).
+        self.access: dict[int, "int | None"] = {}
 
     def add_issue(self, project, iid, *, title="Fix the thing", description="desc",
                   labels=(), assignees=(), updated="2026-12-11T10:00:00Z"):
@@ -158,6 +161,12 @@ class FakeGitlab(Fake):
     def route(self, method, path, q, body):
         if path == "/api/v4/user":
             return _ok(BOT_GL)
+        mm = re.fullmatch(r"/api/v4/projects/(.+?)/members/all/(\d+)", path)
+        if mm:
+            level = self.access.get(int(mm.group(2)), 30)
+            if level is None:
+                return _err(404)
+            return _ok({"id": int(mm.group(2)), "access_level": level})
         m = re.fullmatch(r"/api/v4/projects/(.+?)(/issues(?:/(\d+)(/notes)?)?)?", path)
         if not m:
             return _err(404)
@@ -204,6 +213,8 @@ class FakeGithub(Fake):
         super().__init__()
         self.issues: dict[tuple[str, int], dict] = {}
         self.comments: dict[tuple[str, int], list[dict]] = {}
+        # login -> repo permission; missing = "write". None = 404.
+        self.perms: dict[str, "str | None"] = {}
 
     def add_issue(self, repo, n, *, title="Fix the thing", body="desc", labels=(),
                   assignees=(), updated="2026-12-11T10:00:00Z", pr=False):
@@ -228,6 +239,12 @@ class FakeGithub(Fake):
     def route(self, method, path, q, body):
         if path == "/user":
             return _ok(BOT_GH)
+        pm = re.fullmatch(r"/repos/([^/]+/[^/]+)/collaborators/([^/]+)/permission", path)
+        if pm:
+            perm = self.perms.get(pm.group(2), "write")
+            if perm is None:
+                return _err(404)
+            return _ok({"permission": perm, "user": {"login": pm.group(2)}})
         m = re.fullmatch(r"/repos/([^/]+/[^/]+)(/issues(?:/(\d+)(/comments)?)?)?", path)
         if not m:
             return _err(404)
