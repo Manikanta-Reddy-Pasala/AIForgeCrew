@@ -194,6 +194,10 @@ def test_stop_drops_the_rest_of_a_batch(repo, monkeypatch):
 
 def test_the_output_cap_drops_the_rest(repo, monkeypatch):
     monkeypatch.setenv("AIFORGE_BATCH_TOOLS_MAX_CHARS", "2000")
+    # Only this cap is under test: switch off the context-tail check, whose
+    # size depends on the model context other tests may have left behind.
+    from aiforge_core.runtime.chat_agent._turn import _batch as turn_batch
+    monkeypatch.setattr(turn_batch, "_tail_budget_chars", lambda *a, **k: 0)
     (repo / "big.txt").write_text("x" * 5000)
     fn, seen = _scripted(_batch({"tool": "file_read", "args": {"path": "big.txt"}},
                                 {"tool": "list_dir", "args": {"path": "."}},
