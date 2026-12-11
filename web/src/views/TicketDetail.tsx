@@ -14,6 +14,7 @@ import { BodyBlock } from './TicketDetail.BodyBlock';
 import { AttachmentsBlock } from './TicketDetail.AttachmentsBlock';
 import { EnrichmentBlock } from './TicketDetail.EnrichmentBlock';
 import { AiForgeAgentsBlock } from './TicketDetail.AiForgeAgentsBlock';
+import { BabysitBlock } from './TicketDetail.BabysitBlock';
 
 export default function TicketDetail() {
   const { id = '' } = useParams();
@@ -131,6 +132,8 @@ export default function TicketDetail() {
             files={t.metadata?.attached_files}
             onSaved={() => qc.invalidateQueries({ queryKey: ['ticket', id] })}
           />
+
+          {t.metadata?.babysit && <BabysitBlock b={t.metadata.babysit} />}
 
           {t.metadata?.enrichment && (
             <div className="card">

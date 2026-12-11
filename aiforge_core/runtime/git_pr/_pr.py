@@ -181,23 +181,34 @@ def _has_reachable_remote(repo_root: str) -> tuple[bool, str]:
     return True, ""
 
 
-def _push(repo_root: str, branch: str) -> tuple[bool, str]:
+def _push(repo_root: str, branch: str, remote_branch: "str | None" = None,
+          *, allow_force: bool = True) -> tuple[bool, str]:
     """``(pushed?, err_or_empty)``.
 
     Probes the remote first via :func:`_has_reachable_remote` so a
     sandbox repo without a real origin (stress tests, scratch
     worktrees) returns a clean ``no_remote`` reason instead of timing
     out ``git push``.
+
+    ``remote_branch`` pushes the local ``branch`` to a differently named
+    remote branch (a PR follow-up run onto an open PR's head). A follow-up
+    passes ``allow_force=False``: its push sits on top of the PR head, so a
+    rejection means someone else pushed there — never overwrite that.
     """
     reachable, reason = _has_reachable_remote(repo_root)
     if not reachable:
         log.info("git_pr.push_skipped: %s", reason)
         return False, reason
+    refspec = (branch if not remote_branch or remote_branch == branch
+               else f"{branch}:{remote_branch}")
     rc, _, err = run_git(
-        ["git", "push", "-u", "origin", branch], repo_root,
+        ["git", "push", "-u", "origin", refspec], repo_root,
     )
     if rc == 0:
         return True, ""
+    if not allow_force:
+        log.warning("git_pr.push_failed (no force on a PR follow-up): %s", err)
+        return False, err[:300]
     # Re-run of a ticket: the aiforge/<id> branch already exists on
     # origin from a prior attempt and our local worktree branch has
     # been re-created from base, so the histories diverged and the
@@ -307,6 +318,22 @@ def commit_push_open_pr(ticket) -> dict:
     # Toggle: ``AIFORGE_ALLOW_TEST_ONLY_PR=1`` reinstates the old
     # behaviour for the rare valid case (e.g. backfilling regression
     # coverage with no production change).
+    # A PR follow-up run (the babysitter's ``metadata.babysit_fix``) works on
+    # the open PR's branch: it pushes onto the PR head and never opens a second
+    # PR. A CI fix may legitimately touch only tests, so the test-only guard
+    # (which reads HEAD — possibly the PR's earlier commit) is skipped too.
+    md = getattr(ticket, "metadata", None) or {}
+    fix = md.get("babysit_fix") if isinstance(md.get("babysit_fix"), dict) else None
+    if fix:
+        pushed, push_err = _push(repo_root, branch,
+                                 fix.get("head_branch") or branch,
+                                 allow_force=False)
+        if not pushed:
+            return {"branch_pushed": False, "pr_skip_reason": "push_failed",
+                    "push_err": push_err}
+        return {"branch_pushed": True,
+                "pr_url": fix.get("pr_url") or md.get("pr_url") or ""}
+
     if os.environ.get("AIFORGE_ALLOW_TEST_ONLY_PR", "0") not in ("1", "true"):
         prod, test = _classify_head_diff(repo_root)
         if test and not prod:

@@ -44,6 +44,20 @@ def _operator_comments_block(ticket) -> str:
     return out
 
 
+def _babysit_fix_block(ticket) -> str:
+    """A PR follow-up run (runtime/pr_babysit): the PR is already open, the
+    worktree is on its head, and THIS is the one thing to fix now."""
+    fix = (getattr(ticket, "metadata", None) or {}).get("babysit_fix")
+    if not isinstance(fix, dict) or not (fix.get("brief") or "").strip():
+        return ""
+    return ("\n## PR follow-up (do this now)\n"
+            f"This ticket's PR is already open: {fix.get('pr_url') or '(PR)'} "
+            f"(branch `{fix.get('head_branch') or '?'}`). The worktree starts "
+            "at the PR's current head. Make ONLY the change asked for below; "
+            "your commit is pushed onto the same PR.\n\n"
+            f"{fix['brief'].strip()}\n")
+
+
 def _attachments_block(ticket) -> str:
     """List attachment paths so the Doer can ``file_read`` them via its file
     tools. The files are materialized into the worktree (see
@@ -148,6 +162,7 @@ def _build_prompt(ticket, memory_md: str) -> str:
             f"## Title\n{ticket.title}\n\n"
             f"## Body\n{ticket.body or '(no body)'}\n"
             + pkg._operator_comments_block(ticket)
+            + _babysit_fix_block(ticket)
             + pkg._attachments_block(ticket)
             + pkg._related_repos_block(ticket))
     # Pass the ticket's repo root so REPO-SCOPED skills/workflows (in
