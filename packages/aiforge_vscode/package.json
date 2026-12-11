@@ -83,6 +83,10 @@
       {
         "command": "aiforge.showPatch",
         "title": "AIForge: Show the agent's patch"
+      },
+      {
+        "command": "aiforge.toggleAutocomplete",
+        "title": "AIForge: Toggle autocomplete on/off"
       }
     ],
     "menus": {
@@ -152,6 +156,31 @@
           "type": "boolean",
           "default": false,
           "description": "Hold every file change for your Approve/Reject, with its diff, before it lands (chat and plan modes)."
+        },
+        "aiforge.autocomplete.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Inline (ghost text) code completions from the AIForge model. Tab accepts, Ctrl/Cmd+Right accepts word by word. The model is the autocomplete role's in AIForge Settings (a small fast model), or the chat model."
+        },
+        "aiforge.autocomplete.debounceMs": {
+          "type": "number",
+          "default": 250,
+          "minimum": 0,
+          "maximum": 5000,
+          "description": "Pause in typing (ms) before a completion is asked for."
+        },
+        "aiforge.autocomplete.maxLines": {
+          "type": "number",
+          "default": 12,
+          "minimum": 1,
+          "maximum": 200,
+          "description": "Most lines one suggestion may have."
+        },
+        "aiforge.autocomplete.maxFileKb": {
+          "type": "number",
+          "default": 1024,
+          "minimum": 1,
+          "description": "Files larger than this (KB) get no completions."
         }
       }
     }

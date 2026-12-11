@@ -28,6 +28,28 @@ export type SendOptions = {
   editFrom?: number;           // replace this user message and everything after it
 };
 
+export type CompleteBody = {
+  path: string; language: string; prefix: string; suffix: string;
+  max_tokens?: number; max_lines?: number;
+  context?: { path: string; text: string }[];
+};
+export type CompleteResult = { completion: string; mode?: string; model?: string;
+                               ms?: number; skipped?: string | null; cached?: boolean };
+// The server answers within its own budget (1.5 s default); this only guards
+// against a dead connection holding the editor's request open.
+export const COMPLETE_TIMEOUT_MS = 8_000;
+
+/** An AbortSignal that fires when any of ``signals`` does (AbortSignal.any is
+ *  Node 20+; VS Code 1.85 ships Node 18). */
+export function anySignal(signals: AbortSignal[]): AbortSignal {
+  const ctrl = new AbortController();
+  for (const s of signals) {
+    if (s.aborted) { ctrl.abort(s.reason); break; }
+    s.addEventListener('abort', () => ctrl.abort(s.reason), { once: true });
+  }
+  return ctrl.signal;
+}
+
 type FetchFn = typeof fetch;
 
 export class Api {
@@ -89,6 +111,21 @@ export class Api {
   restore(id: number, sha: string, paths?: string[]): Promise<{ ok: boolean; error?: string }> {
     return this.json('POST', `/api/chat/sessions/${id}/checkpoints/restore`,
       { sha, paths: paths?.length ? paths : null, delete_orphans: true });
+  }
+
+  /** Inline completion at the cursor. An empty ``completion`` is a normal
+   *  answer (model busy with a chat run, over the time budget). ``signal``
+   *  aborts the request when the user types on; the server then cancels the
+   *  model call. Never throws for a busy or slow server — only for transport
+   *  errors, which the caller ignores. */
+  async complete(body: CompleteBody, signal?: AbortSignal): Promise<CompleteResult> {
+    const timeout = AbortSignal.timeout(COMPLETE_TIMEOUT_MS);
+    const sig = signal ? anySignal([signal, timeout]) : timeout;
+    const r = await this.fetchFn(this.url('/api/complete'), {
+      method: 'POST', headers: await this.headers(true), body: JSON.stringify(body), signal: sig,
+    });
+    if (!r.ok) return { completion: '', skipped: `http ${r.status}` };
+    return (await r.json()) as CompleteResult;
   }
 
   // ── streams ──────────────────────────────────────────────────────────────

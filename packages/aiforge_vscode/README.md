@@ -26,6 +26,18 @@ and owns folder mounts, so the extension never grants the box access to anything
   blocked run is noticed with the panel closed. `aiforge.reviewEdits` holds
   every file change for your approval, with its diff.
 - The **Changed files** view lists everything the chat has changed.
+- **Tab autocomplete**: grey inline suggestions as you type, from
+  `POST /api/complete`. **Tab** accepts, **Ctrl/Cmd+→** accepts word by word.
+  The model is the **Autocomplete (editor)** role in AIForge Settings (pick a
+  small fast model; unset, the chat model is used). Fill-in-the-middle is used
+  when the model supports it (`AIFORGE_AUTOCOMPLETE_FIM`: `auto`, a template
+  name `qwen|deepseek|codellama|starcoder|codestral`, `chat`, or
+  `model=template;…`), otherwise a strict chat prompt. Each request has a hard
+  budget (`autocomplete_budget_ms`, default 1500) and returns nothing at once
+  while a chat run is using a one-slot model, so it never slows a chat down.
+  The status bar item **AIForge** turns it on/off; settings
+  `aiforge.autocomplete.enabled`, `.debounceMs` (250), `.maxLines` (12),
+  `.maxFileKb` (1024). No telemetry.
 
 ## Build the extension (.vsix)
 

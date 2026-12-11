@@ -4,12 +4,14 @@
 // the box access to anything by itself.
 import * as vscode from 'vscode';
 import { ChangesView, openDiff, showPatch } from './changesView';
+import { AutocompleteProvider, AutocompleteToggle } from './autocomplete';
 import { ChatView } from './chatView';
 import { Controller } from './controller';
 
 export function activate(ctx: vscode.ExtensionContext): { controller: Controller } {
   const ctl = new Controller(ctx);
   const tree = new ChangesView(ctl);
+  const acToggle = new AutocompleteToggle();
   const run = (fn: () => unknown) => async () => {
     try {
       await fn();
@@ -22,6 +24,10 @@ export function activate(ctx: vscode.ExtensionContext): { controller: Controller
     vscode.window.registerWebviewViewProvider(ChatView.id, new ChatView(ctx, ctl),
       { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.window.registerTreeDataProvider('aiforge.changes', tree),
+    acToggle,
+    vscode.languages.registerInlineCompletionItemProvider({ pattern: '**' },
+      new AutocompleteProvider(() => ctl.api)),
+    vscode.commands.registerCommand(AutocompleteToggle.command, run(() => acToggle.toggle())),
     vscode.commands.registerCommand('aiforge.newChat', run(() => ctl.newChat())),
     vscode.commands.registerCommand('aiforge.stop', run(() => ctl.stop())),
     vscode.commands.registerCommand('aiforge.startBox', run(() => ctl.startBox())),
