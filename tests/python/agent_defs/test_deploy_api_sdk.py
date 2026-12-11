@@ -79,10 +79,10 @@ def test_generated_secret_and_constant_time_check(cfg, repo):
 
 
 def test_secret_from_env(cfg, repo, monkeypatch):
-    write_def(repo, "e", "name: e\ninstructions: x\ntriggers: {webhook: {secret_env: AIFORGE_AGENT_E_HOOK}}\n")
+    write_def(repo, "e", "name: e\ninstructions: x\ntriggers: {webhook: {secret_env: AIFORGE_AGENT_SECRET_E_HOOK}}\n")
     d = schema.load("e", str(repo))
     assert deploy.webhook_secret(d) is None
-    monkeypatch.setenv("AIFORGE_AGENT_E_HOOK", "s3cret")
+    monkeypatch.setenv("AIFORGE_AGENT_SECRET_E_HOOK", "s3cret")
     assert deploy.verify_secret(d, "s3cret") and not deploy.verify_secret(d, "s3cre")
     assert deploy.ensure_secret(d) == ("s3cret", False)
 

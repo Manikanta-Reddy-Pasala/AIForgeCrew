@@ -29,7 +29,7 @@ _TOP_KEYS = {"name", "description", "instructions", "instructions_file", "model"
 _MODEL_KEYS = {"role", "name"}
 _TOOLS_KEYS = {"allow", "deny"}
 _WS_KEYS = {"repo", "worktree", "keep_worktree"}
-WEBHOOK_SECRET_ENV_PREFIX = "AIFORGE_AGENT_"
+WEBHOOK_SECRET_ENV_PREFIX = "AIFORGE_AGENT_SECRET_"
 _LIMIT_KEYS = {"max_minutes", "max_steps", "max_fresh_starts"}
 _INPUT_KEYS = {"type", "description", "required", "default", "enum", "pattern"}
 _OUTPUT_KEYS = {"schema", "repair"}
@@ -441,9 +441,11 @@ def parse(data: Any, *, source: str = "<def>", base_dir: str = "",
             se = w.get("secret_env")
             # Only a dedicated prefix: the file is repo content, and naming
             # any env var (an API key, a cloud credential) would turn the
-            # webhook into an oracle for that value.
+            # webhook into an oracle for that value. AIFORGE_AGENT_SECRET_
+            # (not AIFORGE_AGENT_) so config vars such as
+            # AIFORGE_AGENT_RUNS_DIR can never be named.
             if se is not None and (not isinstance(se, str)
-                                   or not re.match(r"^AIFORGE_AGENT_[A-Z0-9_]+$", se)):
+                                   or not re.match(r"^AIFORGE_AGENT_SECRET_[A-Z0-9_]+$", se)):
                 errors.append("triggers.webhook.secret_env: must be an env var name "
                               f"starting with {WEBHOOK_SECRET_ENV_PREFIX} "
                               "(A-Z, 0-9, _)")

@@ -63,7 +63,7 @@ outputs:
 triggers:
   manual: true                     # POST .../run without a secret (default true)
   cron: "0 3 * * 1-5"              # or a list; registered by `aiforge agents deploy`
-  webhook: {secret_env: AIFORGE_AGENT_ADD_FUNCTION_SECRET}   # or `webhook: true` (generated secret)
+  webhook: {secret_env: AIFORGE_AGENT_SECRET_ADD_FUNCTION}   # or `webhook: true` (generated secret)
 ```
 
 Validation is strict, and every problem is reported in one pass, for example:
@@ -77,7 +77,8 @@ add-function.yaml: triggers.cron[0]: invalid cron expression 'every day'
 
 Notes:
 - Secrets are never in the file. `webhook.secret_env` names an env var in the
-  sandbox; it must start with `AIFORGE_AGENT_` (no other variable can be named).
+  sandbox; it must start with `AIFORGE_AGENT_SECRET_` (no other variable can be
+  named, including AIFORGE config such as `AIFORGE_AGENT_RUNS_DIR`).
 - A webhook caller holding only the secret (no API token) cannot pick the repo:
   `repo` is honoured only when it is a registered repo (repos.json), and every
   failure (unknown agent, invalid file, wrong secret) is the same 403. With `webhook: true`, `deploy` generates a secret, stores it in
