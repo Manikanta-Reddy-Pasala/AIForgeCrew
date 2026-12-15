@@ -301,3 +301,67 @@ def test_draft_endpoint(client, monkeypatch):
     assert "Formal" in prompt and "say today" in prompt and "backfill?" in prompt
     assert client.post(f"/api/actions/items/{q(a.id)}/draft",
                        json={"tone": "angry"}).status_code == 400
+
+
+# ── grounding: no invented promises / dates / numbers ─────────────────────
+INVENTED = ("Thanks Arjun. Yes, a backfill is needed. "
+            "I'll share the detailed schedule by Thursday EOD.")
+
+
+def test_ungrounded_finds_invented_dates_and_numbers():
+    src = enrich._source_text(store_item())
+    assert enrich.ungrounded("Yes, backfill AF-519 first.", src) == []
+    bad = enrich.ungrounded(INVENTED, src)
+    assert "thursday" in bad and "eod" in bad
+    assert enrich.ungrounded("It takes 3 days.", src) == ["3"]
+    assert enrich.ungrounded("by Thursday", src + "\nsay Thursday") == []
+
+
+def store_item():
+    a = item()
+    store.upsert([a])
+    return store.get(a.id)
+
+
+def test_draft_regenerates_once_with_stricter_note(monkeypatch):
+    outs = iter([INVENTED, "Thanks Arjun. Yes, a backfill is needed."])
+    f = FakeLLM(lambda m: next(outs))
+    monkeypatch.setattr(enrich, "llm_fn", f)
+    text = enrich.draft(store_item())
+    assert text == "Thanks Arjun. Yes, a backfill is needed."
+    assert len(f.calls) == 2
+    first, second = f.calls[0][-1]["content"], f.calls[1][-1]["content"]
+    assert "Never add a commitment" in first           # grounding rule in prompt
+    assert "STRICT" in second and "thursday" in second.lower()
+
+
+def test_draft_strips_sentence_when_regeneration_still_invents(monkeypatch):
+    f = FakeLLM(INVENTED)
+    monkeypatch.setattr(enrich, "llm_fn", f)
+    text = enrich.draft(store_item())
+    assert text == "Thanks Arjun. Yes, a backfill is needed."
+    assert len(f.calls) == 2                            # one regeneration, no more
+
+
+def test_draft_keeps_dates_the_user_gave(monkeypatch):
+    f = FakeLLM("Yes — I'll run the backfill on Thursday.")
+    monkeypatch.setattr(enrich, "llm_fn", f)
+    text = enrich.draft(store_item(), instructions="tell him I run it Thursday")
+    assert text == "Yes — I'll run the backfill on Thursday." and len(f.calls) == 1
+
+
+def test_draft_only_invented_is_an_error(monkeypatch):
+    monkeypatch.setattr(enrich, "llm_fn", FakeLLM("Done by Friday 5pm."))
+    with pytest.raises(ValueError):
+        enrich.draft(store_item())
+
+
+def test_enrich_draft_reply_is_grounded(monkeypatch):
+    raw = dict(GOOD, draft_reply=INVENTED)
+    outs = iter([json.dumps(raw), "I'll confirm the schedule tomorrow 10 am."])
+    f = FakeLLM(lambda m: next(outs))
+    monkeypatch.setattr(enrich, "llm_fn", f)
+    res = enrich.enrich(store_item())
+    assert res["draft_reply"] == "Thanks Arjun. Yes, a backfill is needed."
+    assert "Never add a commitment" in f.calls[0][0]["content"]
+    assert len(f.calls) == 2

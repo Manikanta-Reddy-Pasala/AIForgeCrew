@@ -276,7 +276,13 @@ is returned as-is unless `force`. A model failure → 200 with `ai_error` set.
 ### `POST /api/actions/items/{id}/draft`
 Body `{"tone": "default"|"shorter"|"formal", "instructions"?: "…"}` →
 `{"draft": "plain text, no sign-off/name"}`. 400 bad tone, 409 no model,
-502 model failed.
+502 model failed (or nothing grounded was left).
+
+Grounding (drafts here and `ai.draft_reply`): the prompts forbid any
+commitment, date, time, number or name not in the item / instructions, and
+`ground_draft` checks the result — a date/time phrase or number not found in
+the item text + instructions → one regeneration with a stricter note, then
+the offending sentences are dropped.
 
 ### `POST /api/actions/items/{id}/reply`
 Body `{"text": "…", "confirm": true, "to"?: ["…"]}` (`to`: email only, narrows

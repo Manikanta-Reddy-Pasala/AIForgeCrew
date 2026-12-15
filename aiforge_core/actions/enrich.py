@@ -190,11 +190,22 @@ def item_text(item: dict) -> str:
     return text[:_PROMPT_CAP]
 
 
+# The one grounding rule every prompt here carries. A live draft promised "I'll
+# share the detailed schedule by Thursday EOD" — nothing in the thread said so;
+# a reply that commits the user to something they never agreed to is worse
+# than no draft. :func:`ground_draft` checks the result as well.
+_GROUNDING = (
+    "Never add a commitment, promise, deadline, date, day, time, number, amount "
+    "or name that is not written in the item (or in the user's own "
+    "instructions). Do not promise to send, share, finish or follow up by any "
+    "time unless the item or the instructions say exactly that. If something "
+    "is unknown, leave it out or say it will be confirmed — never guess it.")
+
 _SYSTEM = (
     "You help a busy person triage their work inbox (Jira, Confluence, email). "
     "Read ONE item and answer with STRICT JSON only — no prose, no markdown "
     "fence. Use only facts in the item; never invent people, dates, links or "
-    "numbers. Keep it short and plain.")
+    "numbers. Keep it short and plain. For draft_reply: " + _GROUNDING)
 
 _SHAPE = """{
  "summary": "2-4 sentences: what this is and where it stands",
@@ -461,6 +472,103 @@ def clamp(raw: dict, item: dict) -> dict:
     }
 
 
+# ── grounding check (cheap, no model) ────────────────────────────────────
+# (no "sat" / "sun": ordinary words far more often than days)
+_DAYS = ("monday|tuesday|wednesday|thursday|friday|saturday|sunday|"
+         "mon|tue|tues|wed|thu|thur|thurs|fri")
+_MONTHS = ("january|february|march|april|may|june|july|august|september|"
+           "october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|"
+           "oct|nov|dec")
+# Date / time phrases a reply could invent. "may" (the verb) and "mar" etc. only
+# count next to a day number, so ordinary words do not trip it.
+_WHEN_RE = re.compile(
+    r"\b(?:"
+    rf"(?:{_DAYS})\b"
+    r"|today|tonight|tomorrow|yesterday|eod|eow|eom|cob|asap"
+    r"|end of (?:the )?(?:day|week|month|quarter|sprint)"
+    r"|(?:this|next|coming) (?:week|month|quarter|sprint|weekend)"
+    r"|(?:in|within) (?:a|an|one|two|three|a few|\d+) (?:hours?|days?|weeks?|months?)"
+    rf"|\d{{1,2}}(?:st|nd|rd|th)? (?:{_MONTHS})\b"
+    rf"|(?:{_MONTHS}) \d{{1,2}}(?:st|nd|rd|th)?\b"
+    r"|\d{1,2}(?::\d{2})? ?(?:am|pm)\b"
+    r"|noon|midnight"
+    r")", re.I)
+_NUM_RE = re.compile(r"\d+(?:[.,:]\d+)*")
+
+
+def _norm(t: str) -> str:
+    return re.sub(r"\s+", " ", (t or "").lower())
+
+
+def ungrounded(text: str, source: str) -> "list[str]":
+    """Date/time phrases and numbers in ``text`` that ``source`` (the item +
+    the user's instructions) does not contain. Empty = nothing invented that
+    this cheap check can see."""
+    src = _norm(source)
+    src_nums = set(_NUM_RE.findall(src))
+    bad: list[str] = []
+    for m in _WHEN_RE.finditer(text or ""):
+        ph = _norm(m.group(0))
+        if ph not in src and ph not in bad:
+            bad.append(ph)
+    for n in _NUM_RE.findall(text or ""):
+        if n not in src_nums and n not in bad:
+            bad.append(n)
+    return bad
+
+
+def _sentences(text: str) -> "list[str]":
+    out: list[str] = []
+    for para in re.split(r"(\n+)", text):
+        if para.startswith("\n"):
+            out.append(para)
+            continue
+        out.extend(p for p in re.split(r"(?<=[.!?])\s+", para) if p)
+    return out
+
+
+def strip_ungrounded(text: str, source: str) -> "str | None":
+    """``text`` without the sentences that carry an ungrounded phrase."""
+    keep: list[str] = []
+    for sent in _sentences(text):
+        if sent.startswith("\n") or not ungrounded(sent, source):
+            keep.append(sent)
+    t = ""
+    for k in keep:
+        t += k if (k.startswith("\n") or not t or t.endswith("\n")) else " " + k
+    t = re.sub(r"\n{3,}", "\n\n", t).strip()
+    return t or None
+
+
+def _source_text(item: dict, instructions: str = "") -> str:
+    return "\n".join([item_text(item), _text_blob(item), instructions or ""])
+
+
+def ground_draft(text: "str | None", source: str, regenerate) -> "str | None":
+    """Check a draft against its source. Invented date/time/number → call
+    ``regenerate(stricter_note)`` once; still invented → drop those sentences.
+    None when nothing grounded is left."""
+    if not text:
+        return text
+    bad = ungrounded(text, source)
+    if not bad:
+        return text
+    log.info("actions draft: ungrounded %s — regenerating once", bad)
+    note = ("STRICT: your previous draft said " + ", ".join(repr(b) for b in bad[:8])
+            + ", which is NOT in the item or the user's instructions. Write it "
+              "again WITHOUT any date, day, time, deadline, number or promise "
+              "that is not written in the item. " + _GROUNDING)
+    again = None
+    try:
+        again = clean_draft(regenerate(note))
+    except Exception as exc:  # noqa: BLE001 — fall back to stripping
+        log.info("actions draft regenerate failed: %s", exc)
+    if again and not ungrounded(again, source):
+        return again
+    return ((strip_ungrounded(again, source) if again else None)
+            or strip_ungrounded(text, source))
+
+
 # ── run ──────────────────────────────────────────────────────────────────
 def enrich(item: dict) -> dict:
     """One model call → the contract dict. Raises when nothing usable came back."""
@@ -468,7 +576,16 @@ def enrich(item: dict) -> dict:
     raw = parse(out)
     if raw is None:
         raise ValueError("the model returned no usable JSON")
-    return clamp(raw, item)
+    res = clamp(raw, item)
+    if res.get("draft_reply"):
+        src = _source_text(item)
+
+        def regen(note: str) -> str:
+            return _call(_draft_messages(item, ai=res, note=note),
+                         max_tokens=700, temperature=0.2)
+
+        res["draft_reply"] = ground_draft(res["draft_reply"], src, regen)
+    return res
 
 
 def enrich_item(item_id: str, *, force: bool = False) -> "dict | None":
@@ -575,10 +692,9 @@ _TONE = {
 }
 
 
-def draft(item: dict, *, tone: str = "default", instructions: str = "") -> str:
-    """A reply the user could send, plain text, no sign-off or name."""
-    tone = tone if tone in TONES else "default"
-    ai = item.get("ai") or {}
+def _draft_messages(item: dict, *, tone: str = "default", instructions: str = "",
+                    ai: "dict | None" = None, note: str = "") -> list[dict]:
+    ai = ai if ai is not None else (item.get("ai") or {})
     ident = _identity(item.get("source") or "")
     who = ident.get("display") or "the user"
     parts = [f"Write the reply {who} would send to this item.",
@@ -587,22 +703,42 @@ def draft(item: dict, *, tone: str = "default", instructions: str = "") -> str:
         parts.append(f"What is asked of {who}: {ai['ask']}")
     if ai.get("summary"):
         parts.append(f"Summary: {ai['summary']}")
-    parts.append(f"Tone: {_TONE[tone]}")
+    parts.append(f"Tone: {_TONE.get(tone, _TONE['default'])}")
     if (instructions or "").strip():
         parts.append(f"The user's instructions for this reply: {instructions.strip()[:1000]}")
     parts.append("Reply with ONLY the message text: no subject line, no greeting "
-                 "placeholder, no sign-off, no name, no quotes around it. Do not "
-                 "promise anything the item does not support.")
-    out = _call([{"role": "system", "content": "You write short work replies."},
-                 {"role": "user", "content": "\n\n".join(parts)}],
-                max_tokens=700, temperature=0.4)
-    text = clean_draft(out)
+                 "placeholder, no sign-off, no name, no quotes around it. "
+                 + _GROUNDING)
+    if note:
+        parts.append(note)
+    return [{"role": "system", "content": "You write short work replies. "
+             "You only state what the item or the user's instructions support."},
+            {"role": "user", "content": "\n\n".join(parts)}]
+
+
+def draft(item: dict, *, tone: str = "default", instructions: str = "") -> str:
+    """A reply the user could send, plain text, no sign-off or name; checked by
+    :func:`ground_draft` against the item + instructions."""
+    tone = tone if tone in TONES else "default"
+
+    def gen(note: str = "", temperature: float = 0.4) -> str:
+        return _call(_draft_messages(item, tone=tone, instructions=instructions,
+                                     note=note),
+                     max_tokens=700, temperature=temperature)
+
+    text = clean_draft(gen())
     if not text:
         raise ValueError("the model returned an empty draft")
+    text = ground_draft(text, _source_text(item, instructions),
+                        lambda note: gen(note, 0.2))
+    if not text:
+        raise ValueError("the draft only contained details that are not in the "
+                         "item — add them in the instructions")
     return text
 
 
 __all__ = ["enrich", "enrich_item", "enrich_pending", "kick", "draft", "parse",
            "clamp", "content_hash", "context_for", "build_messages",
            "clean_draft", "enabled", "model_role", "model_configured",
+           "ground_draft", "ungrounded", "strip_ungrounded",
            "ACTION_KINDS", "PRIORITIES", "TONES"]
