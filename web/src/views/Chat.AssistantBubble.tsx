@@ -51,9 +51,18 @@ function isSteer(s: AgentStep): s is SteerStep {
   return s.kind === 'thought' && s.role === 'steer';
 }
 
-// Shown whether the steps are open or not: the user's own mid-run messages
-// and the answers to them.
-const keepsShown = (s: AgentStep) => isReply(s) || isSteer(s);
+// A question the agent asked mid-run: the run waits a while for an answer,
+// then decides itself and goes on. It sits in the timeline where it was asked,
+// so the steps after it show below it, not above a "final" answer.
+// Not a type guard: it shares ReplyStep with isReply, and a guard would
+// narrow the reply branch after it to `never`.
+function isQuestion(s: AgentStep): boolean {
+  return s.kind === 'message' && s.role === 'question';
+}
+
+// Shown whether the steps are open or not: the user's own mid-run messages,
+// the answers to them, and the agent's own questions.
+const keepsShown = (s: AgentStep) => isReply(s) || isSteer(s) || isQuestion(s);
 
 // A message the user sent while the run worked: on the right, as theirs,
 // where it landed in the run — not a row in the steps that folds away.
@@ -86,10 +95,23 @@ function ReplyCard({ step, quoted }: Readonly<{ step: ReplyStep; quoted?: boolea
   );
 }
 
+function QuestionCard({ step }: Readonly<{ step: ReplyStep }>) {
+  return (
+    <div style={{ margin: '2px 2px', padding: '8px 12px', borderLeft: '3px solid var(--warn, #d97706)',
+                  background: 'var(--bg-1)', borderRadius: 6 }}>
+      <div className="xs muted" style={{ marginBottom: 4 }}>
+        Agent asked you · it waits a little for your answer, then picks itself and goes on
+      </div>
+      <MdLite text={step.text} />
+    </div>
+  );
+}
+
 // `prev`: the row before. A reply right under the bubble of the message it
 // answers does not quote that message again.
 function TimelineRow({ step, prev }: Readonly<{ step: AgentStep; prev?: AgentStep }>) {
   if (isSteer(step)) return <SteerBubble step={step} />;
+  if (isQuestion(step)) return <QuestionCard step={step as ReplyStep} />;
   if (isReply(step)) {
     return <ReplyCard step={step} quoted={!!prev && isSteer(prev) && !!step.to && similarText(prev.text, step.to)} />;
   }

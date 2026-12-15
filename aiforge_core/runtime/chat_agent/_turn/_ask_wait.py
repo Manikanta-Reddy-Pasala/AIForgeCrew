@@ -81,7 +81,13 @@ def ask_and_wait(st, session_id, question: str):
     picked up by the steering drain at the next step) or ``"cancelled"``."""
     secs = wait_s() if session_id is not None else 0
     st.auto_decided = int(getattr(st, "auto_decided", 0) or 0) + 1
-    yield {"type": "message", "role": "assistant", "text": question}
+    # Shown in the run's timeline, not as the answer: the run goes on after
+    # the wait. As a plain message the UI took it for the final reply (marked
+    # the turn finished, Evidence + Copy under it) and every later step was
+    # drawn ABOVE it, so the user read a question at the bottom while the
+    # agent was already trying something else on top.
+    yield {"type": "message", "supplementary": True, "role": "question",
+           "text": question, "wait_s": secs}
     if secs:
         yield {"type": "thought", "role": "system",
                "text": f"⏳ waiting up to {secs}s for your answer — after that I decide and continue"}

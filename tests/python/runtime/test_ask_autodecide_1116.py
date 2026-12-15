@@ -37,6 +37,8 @@ def test_silence_tells_the_model_to_decide(monkeypatch):
     except StopIteration as stop:
         assert stop.value == "continue"
     assert events[0]["text"] == "CSV or JSON?"
+    # Not the turn's answer: the run goes on, so the UI keeps it in the timeline.
+    assert events[0]["supplementary"] is True and events[0]["role"] == "question"
     assert "make the call yourself" in st.convo[-1]["content"] and st.auto_decided == 1
 
 
