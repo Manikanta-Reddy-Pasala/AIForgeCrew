@@ -507,10 +507,24 @@ def confluence_add_label(args: dict, _cwd: str | None = None) -> dict:
 
 
 def confluence_comments(args: dict, _cwd: str | None = None) -> dict:
-    """Read the comments on a page. Required: ``id``."""
+    """Read the comments on a page. Required: ``id``.
+
+    Optional ``detail`` (bool, default false): also return each comment's
+    ``author``, ``author_id``, ``created``, ``parent_id`` (reply threads),
+    ``location`` (footer / inline) and ``highlight`` (inline comment's selected
+    text), replies and inline comments included. Without it the output is
+    unchanged (``id`` + ``body``)."""
     pid = str(args.get("id") or "").strip()
     if not pid:
         return {"ok": False, "error": _MISSING_ID}
+    if _truthy(args.get("detail")):
+        from . import _activity
+        rd = _activity.page_comments(pid, limit=min(100, int(args.get("limit", 25))),
+                                     max_pages=1)
+        if not rd.get("ok"):
+            return rd
+        rows = [_activity.comment_summary(c) for c in rd["comments"]]
+        return {"ok": True, "id": pid, "count": len(rows), "comments": rows}
     r = _request("GET",
                  f"/rest/api/content/{urllib.parse.quote(pid)}/child/comment",
                  params={"expand": "body.storage", "limit":

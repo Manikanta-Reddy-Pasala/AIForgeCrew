@@ -358,3 +358,49 @@ Jira / Confluence writes run inside `egress.system_write` (the user confirmed
 the text); the host must still be a configured writable integration host.
 Email keeps its own `email` egress class rule — if the install refuses
 unattended mail, that refusal comes back as `error` / `hint`.
+
+## Confluence source
+
+`sources/confluence.py` (`name = "confluence"`, settings `{"enabled", "spaces": []}`;
+empty `spaces` = every space the token can see, capped). Uses the Confluence
+integration config (`CONFLUENCE_BASE_URL` / token, Server/DC or Cloud) through
+`runtime/tools/confluence/_activity.py` (`confluence.activity`): a Cloud site
+URL without `/wiki` gets it added, so `/rest/api/…` → `/wiki/rest/api/…`.
+
+- `identity()`: `GET /rest/api/user/current` → ids = accountId (Cloud) /
+  userKey + username (Server) + email + displayName. Anonymous → `ok: false`.
+- Windows are relative CQL (`now("-Nm")`), never absolute dates.
+- Pages: `type = page AND lastmodified >= …` + `space in (…)`; with
+  `only_involving_me` → `(space in (…) OR creator/contributor/watcher/mention = currentUser())`.
+  - `new_page` (created in window, not by me, not a bot): `detail` =
+    `page_id, space, space_name, where ("ENG · parent title"), relation, version, created`.
+  - `updated_page` (edited in window by someone else, version > 1):
+    `version_from` (version seen at the last scan, else to-1), `version_to`,
+    `diff_url` (`/pages/diffpagesbyversion.action?pageId=…&selectedPageVersions=a&selectedPageVersions=b`),
+    `editor`, `edit_message`, `changes` (`[["add"|"edit"|"del", text]…]`, ≤15:
+    sections added/removed, edited sections, table row changes "a → b"),
+    `stats` (`sections_added/removed/edited, tables_changed, lines_added/removed`),
+    `difflines` (`[["a"|"d", line]…]`, ≤12, headings as `## X`), `thread`
+    (one "Edited the page …" entry), `diff_error` if a version read failed.
+    Snippet `v14 → v17 · +2 sections, 1 table changed, +6 / -2 lines · Edit note: "…"`.
+    ≤10 diffs per scan (2 storage reads each, ≤120k chars, ≤4000 lines).
+- Comments: two CQL reads — `type = comment AND created >= … AND (mention OR creator = currentUser())`,
+  then recent comments (space-scoped only when `only_involving_me` is off).
+  Their pages (≤25 per scan; mention/mine first) get ALL comments read once
+  (`/child/comment?depth=all&location=footer&location=inline`, expand body,
+  history, version, ancestors, inline properties) and rebuilt into threads
+  (root + replies by `ancestors`).
+  - `mention`: comment mentioning me (`<ri:user ri:account-id|ri:userkey|ri:username>`
+    or `@Name`), up to `retention_days` old (re-emitted when the page gets a new
+    comment, e.g. my answer) — `detail.mentioned = true`.
+  - `page_comment`: new comment by someone else on a page I created / contributed
+    to (CQL `id in (…) AND (creator OR contributor = currentUser())`), or a reply
+    to my comment (`relation: "reply to you"`, waits as "Direct to you").
+  - Both: section "Comments on your pages", id `confluence:{pageId}#{commentId}:{kind}`,
+    `needs_reply` from `unanswered.needs_reply(thread from this comment)`;
+    `detail` = `page_id, page_title, space, where, relation, comment_id,
+    inline, highlight (inline selection), thread[]`.
+- Cursor: `{"t": last scan, "versions": {pageId: [from, to]}}` (≤2000 pages).
+- Bots (`accountType: app`, names ending "bot", "Confluence Automation") skipped when `skip_bots`.
+- Tool change: `confluence_comments({"id", "detail": true})` adds `author,
+  author_id, created, parent_id, location, highlight` (default output unchanged).
