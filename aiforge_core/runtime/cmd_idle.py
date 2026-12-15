@@ -26,6 +26,25 @@ def idle_limit_s(env: str = "AIFORGE_CMD_IDLE_S", default: float = 600.0) -> flo
         return default
 
 
+def job_idle_kill_s(idle_s: float) -> float:
+    """The silence kill for a command handed off as a job the agent checks on.
+
+    A job is reported "looks stuck" at ``idle_s`` (AIFORGE_CMD_IDLE_S) and the
+    agent decides: keep waiting, peek, or ``command_kill``. Killing it at the
+    SAME moment took that choice away: a quiet remote rollout (no output, no
+    CPU for 10 minutes, then one line) was killed at 600 s, reported as hung,
+    and the agent started it again from zero. The last-resort kill for a job
+    waits as long as a check-in may wait on a quiet job
+    (AIFORGE_CHAT_JOB_WAIT_MAX_S, default two hours). 0 stays 0 (never)."""
+    if not idle_s:
+        return 0.0
+    try:
+        cap = float(os.environ.get("AIFORGE_CHAT_JOB_WAIT_MAX_S", "7200"))
+    except (TypeError, ValueError):
+        cap = 7200.0
+    return max(float(idle_s), cap)
+
+
 def wall_cap_s(explicit, env: str) -> float:
     """A hard wall clock, when one was ASKED for: the model's per-call
     ``timeout`` argument, else the operator's legacy knob ``env`` when set.
@@ -148,4 +167,4 @@ class ProgressClock:
         return True
 
 
-__all__ = ["ProgressClock", "group_cpu_s", "idle_limit_s", "wall_cap_s"]
+__all__ = ["ProgressClock", "group_cpu_s", "idle_limit_s", "job_idle_kill_s", "wall_cap_s"]

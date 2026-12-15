@@ -98,14 +98,37 @@ def _note_trip(wid: int, why: str) -> None:
             _TRIPPED.pop(next(iter(_TRIPPED)))
 
 
+def _at_prompt(spool) -> bool:
+    """The command's last output asks for input (it will never go on)."""
+    out = getattr(spool, "out", None)
+    if out is None:
+        return False
+    try:
+        from aiforge_core.runtime import cmd_signals as sig
+        end = sig.file_size(out)
+        return bool(sig.waiting_for_input(sig.clean(sig.read_range(out, max(0, end - 400), end))))
+    except Exception:  # noqa: BLE001 — unreadable output is not a prompt
+        return False
+
+
+def _hung(clock, spool) -> bool:
+    """Silent past the idle limit. A job the agent checks on is REPORTED
+    stuck there (cmd_jobs) and the agent decides; it is killed then only
+    when it sits at an input prompt. Plain silence (a quiet rollout, a
+    remote wait) is killed only at the job-wait cap (cmd_idle.job_idle_kill_s):
+    the 600 s kill took the choice away and the agent re-ran a healthy job."""
+    from aiforge_core.runtime.cmd_idle import job_idle_kill_s
+    return _at_prompt(spool) or clock.quiet_for() >= job_idle_kill_s(clock.idle_s)
+
+
 def _guard_tripped(proc, clock, deadline, spool=None) -> str | None:
     """Which last-resort guard tripped, as a message for the model, or None."""
     if deadline is not None and time.monotonic() > deadline:
         return ("timed out at its wall clock — PARTIAL output. Run a narrower "
                 "command or give it a larger \"timeout\".")
-    if clock is not None and clock.stalled():
+    if clock is not None and clock.stalled() and _hung(clock, spool):
         return (f"stopped: no output and no CPU activity for "
-                f"{int(clock.idle_s)}s — the command looks HUNG.")
+                f"{int(clock.quiet_for())}s — the command looks HUNG.")
     too_big = getattr(spool, "too_big", None) if spool is not None else None
     if callable(too_big):
         try:

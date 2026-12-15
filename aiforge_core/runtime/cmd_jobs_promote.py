@@ -111,6 +111,7 @@ def _prompt(job) -> str | None:
 
 def _watch(job, wid: int, ev: threading.Event) -> None:
     from aiforge_core.runtime import bg_work
+    from aiforge_core.runtime.cmd_idle import job_idle_kill_s
     short = (job.cmd or "").strip().replace("\n", " ")[:80]
     clock = _idle_clock(job)
     asked = None
@@ -125,9 +126,11 @@ def _watch(job, wid: int, ev: threading.Event) -> None:
                 asked = prompt
                 bg_work._post(job.session_id, f"Background job {job.key} is "
                               f"waiting for input: {prompt}")
-            if clock.stalled():
+            # At a prompt it never goes on: killed at the idle limit. Plain
+            # silence only at the job-wait cap (see bg_commands._hung).
+            if clock.stalled() and (asked or clock.quiet_for() >= job_idle_kill_s(clock.idle_s)):
                 job.kill(f"stopped: no output and no CPU activity for "
-                         f"{int(clock.idle_s)}s — the command looks HUNG"
+                         f"{int(clock.quiet_for())}s — the command looks HUNG"
                          + (" (waiting for input)" if asked else ""))
                 break
             time.sleep(_POLL_S)
