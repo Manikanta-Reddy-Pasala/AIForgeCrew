@@ -595,7 +595,23 @@ def confluence_test() -> dict:
     scheme = _auth_scheme()
     r = _request("GET", "/rest/api/space", params={"limit": 1})
     if r.get("ok"):
-        return {"ok": True, "base_url": _base(), "auth": scheme}
+        # /rest/api/space answers anonymous visitors too on many sites, so a
+        # green result here did not prove the token was used. Ask who we are.
+        me = _request("GET", "/rest/api/user/current")
+        d = me.get("data") if me.get("ok") and isinstance(me.get("data"), dict) else {}
+        if me.get("ok") and str(d.get("type") or "").lower() == "anonymous":
+            return {"ok": False, "base_url": _base(), "auth": scheme,
+                    "error": "token not accepted (answered as an anonymous visitor)",
+                    "hint": ("Confluence is reachable but did not accept the token: "
+                             "it treated the request as an anonymous visitor. Check "
+                             "the token is a Confluence Personal Access Token and "
+                             "leave User empty for one (fill User only for "
+                             "username + password).")}
+        if not me.get("ok") and str(me.get("error", "")).startswith(("http 401", "http 403")):
+            return {**me, "base_url": _base(), "auth": scheme}
+        user = d.get("displayName") or d.get("username") or d.get("publicName")
+        return {"ok": True, "base_url": _base(), "auth": scheme,
+                **({"user": user} if user else {})}
     # Enrich auth errors with an actionable hint.
     err = str(r.get("error", ""))
     out = {**r, "auth": scheme, "base_url": _base()}

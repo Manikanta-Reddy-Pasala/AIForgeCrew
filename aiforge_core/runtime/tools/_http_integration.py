@@ -192,13 +192,15 @@ def http_request(method: str, url: str, *, headers: dict,
                  body_cap: int = 200_000, context=None,
                  capture_headers: tuple[str, ...] = (),
                  parse_json: bool = True,
-                 credential_exchange: bool = False) -> dict:
+                 credential_exchange: bool = False,
+                 raw: bytes | None = None) -> dict:
     """See :func:`_http_request_once`. When the call is redirected to a
     sign-in page and a gateway username/password is saved for this
     integration, sign in again (``gateway_login.relogin``) and retry ONCE."""
     kw = dict(headers=headers, body=body, timeout=timeout, body_cap=body_cap,
               context=context, capture_headers=capture_headers,
-              parse_json=parse_json, credential_exchange=credential_exchange)
+              parse_json=parse_json, credential_exchange=credential_exchange,
+              raw=raw)
     out = _http_request_once(method, url, **kw)
     if out.get("login_url"):
         try:
@@ -216,7 +218,8 @@ def _http_request_once(method: str, url: str, *, headers: dict,
                  body_cap: int = 200_000, context=None,
                  capture_headers: tuple[str, ...] = (),
                  parse_json: bool = True,
-                 credential_exchange: bool = False) -> dict:
+                 credential_exchange: bool = False,
+                 raw: bytes | None = None) -> dict:
     """Issue one JSON request and return the soft-error envelope.
 
     Returns ``{"ok": True, "data": <json|str|{}>}`` on success (an empty body —
@@ -253,7 +256,12 @@ def _http_request_once(method: str, url: str, *, headers: dict,
                      started=t0, error=f"refused by AIForge egress: "
                      f"{refusal.get('error')}")
         return refusal
-    data = json.dumps(body).encode("utf-8") if body is not None else None
+    # ``raw`` = a body that is already encoded (a multipart file upload);
+    # otherwise ``body`` is sent as JSON.
+    if raw is not None:
+        data = raw
+    else:
+        data = json.dumps(body).encode("utf-8") if body is not None else None
     cookie = session_cookie_for(url)
     if cookie and not any(k.lower() == "cookie" for k in headers):
         headers = {**headers, "Cookie": cookie}

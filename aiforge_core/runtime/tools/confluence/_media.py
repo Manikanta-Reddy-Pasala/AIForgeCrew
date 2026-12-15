@@ -5,9 +5,7 @@ import base64
 import mimetypes
 import os
 import re
-import urllib.error
 import urllib.parse
-import urllib.request
 import uuid
 
 from .. import _http_integration as _http
@@ -208,23 +206,23 @@ def _upload_attachment(pid: str, filename: str, data: bytes,
     url = _base() + f"/rest/api/content/{pid}/child/attachment"
     if status and status != "current":
         url += "?status=" + urllib.parse.quote(status)
-    req = urllib.request.Request(url, data=payload, headers=headers,
-                                 method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=_TIMEOUT_S,
-                                    context=_ssl_ctx()) as resp:
-            resp.read()
+    # Through the shared sender like every other Confluence call: connection
+    # log, saved sign-in session, sign-in-redirect detection, cross-host
+    # redirects stripped of credentials.
+    r = _http.http_request("POST", url, headers=headers, raw=payload,
+                           timeout=_TIMEOUT_S, context=_ssl_ctx(),
+                           parse_json=False)
+    if r.get("ok"):
         return {"ok": True, "filename": filename}
-    except urllib.error.HTTPError as e:  # noqa: PERF203
-        msg = (e.read() or b"")[:300].decode(errors="replace")
-        # Same-name attachment already present → treat as success (the page's
-        # <ri:attachment> reference resolves either way).
-        if e.code == 400 and ("already exist" in msg.lower()
-                              or "same file name" in msg.lower()):
-            return {"ok": True, "filename": filename, "note": "exists"}
-        return {"ok": False, "error": f"http {e.code}: {msg}"}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": str(exc)}
+    msg = str(r.get("detail") or "")[:300]
+    # Same-name attachment already present → treat as success (the page's
+    # <ri:attachment> reference resolves either way).
+    if str(r.get("error", "")).startswith("http 400") and (
+            "already exist" in msg.lower() or "same file name" in msg.lower()):
+        return {"ok": True, "filename": filename, "note": "exists"}
+    err = str(r.get("error") or "upload failed")
+    return {"ok": False, "error": f"{err}: {msg}" if msg and err.startswith("http ") else err,
+            **({"login_url": r["login_url"]} if r.get("login_url") else {})}
 
 
 def _remote_image_allowed(src: str) -> bool:
