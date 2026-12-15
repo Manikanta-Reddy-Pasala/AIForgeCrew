@@ -14,7 +14,12 @@ source, so the Jira panel saving its projects does not wipe the mail folders)::
      "notify_waiting_h": 24, "skip_bots": true,
      "sources": {"jira": {"enabled": true, "projects": ["AF", "OPS"]},
                  "confluence": {"enabled": true, "spaces": []},
-                 "email": {"enabled": true, "folders": ["INBOX"]}}}
+                 "email": {"enabled": true, "folders": ["INBOX"]}},
+     "mail_sort": {"enabled_targets": ["jira", "confluence", "teams"],
+                   "folder_names": {"jira": "Jira", "confluence": "Confluence",
+                                    "teams": "Teams"},
+                   "parent": "", "extra_rules": {...}, "auto_sort_mail": false,
+                   "max_per_run": 5000}}   # merges per key (see mail_sort.py)
 
 Per-source defaults come from each registered source's ``default_settings``,
 so a new source gets its own keys without touching this module.
@@ -50,6 +55,7 @@ DEFAULTS: dict = {
     "notify_waiting_h": 24,
     "skip_bots": True,
     "sources": {},
+    "mail_sort": {},                # actions/mail_sort.py DEFAULTS (normalised there)
 }
 
 _BOOLS = ("only_involving_me", "ai_summary", "ai_enrich", "flag_important_mail", "skip_bots")
@@ -136,6 +142,8 @@ def _normalise(cfg: dict) -> dict:
             else:
                 cur[k] = v
     out["sources"] = srcs
+    from aiforge_core.actions import mail_sort
+    out["mail_sort"] = mail_sort.normalise(cfg.get("mail_sort"))
     return out
 
 
@@ -162,6 +170,9 @@ def put(patch: dict) -> dict:
                         base.update({kk: vv for kk, vv in sv.items() if vv is not None})
                         cur[name] = base
                 raw["sources"] = cur
+            elif k == "mail_sort" and isinstance(v, dict):
+                from aiforge_core.actions import mail_sort
+                raw["mail_sort"] = mail_sort.merge(raw.get("mail_sort"), v)
             elif k in DEFAULTS:
                 raw[k] = v
         clean = _normalise(raw)

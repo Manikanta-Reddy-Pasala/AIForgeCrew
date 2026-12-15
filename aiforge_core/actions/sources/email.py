@@ -270,6 +270,7 @@ class EmailActionsSource(Source):
         super().__init__(cfg, common)
         self._client = client
         self._deadline = 0.0
+        self._sort_ctx = None
 
     @property
     def client(self) -> ImapClient:
@@ -329,12 +330,23 @@ class EmailActionsSource(Source):
         me = Me(self.me)
         my_addrs = {a.lower() for a in (self.me.get("emails") or [])}
         touched: set[str] = set()
+        # Jira / Confluence / Teams notification mail (actions/mail_sort.py)
+        # never becomes an item; with auto_sort_mail on it is moved to its
+        # folder after the scan.
+        self._sort_ctx = self._mail_sort_ctx()
+        picks: dict[str, list[dict]] = {}
         srv = self.client.open()
         try:
             for folder in self._folders():
                 msgs, fcur[folder] = self._read_folder(srv, folder, since, fcur.get(folder),
                                                        headers_only=False)
                 for m in msgs:
+                    if m.get("sort"):
+                        picks.setdefault(folder, []).append(
+                            {"uid": m["uid"], "target": m["sort"],
+                             "message_id": m["message_id"],
+                             "subject": (m["subject"] or "(no subject)")[:200]})
+                        continue
                     if m["from"] in my_addrs:
                         m["mine"] = True
                     touched.add(self._merge(memo, m, folder))
@@ -352,6 +364,13 @@ class EmailActionsSource(Source):
                 cur["sent"] = {"folder": sent, **newc}
             else:
                 cur.pop("sent", None)
+            if picks and self._sort_ctx is not None and self._sort_ctx[1].get("auto_sort_mail"):
+                from aiforge_core.actions import mail_sort
+                res = mail_sort.auto_sort(srv, picks, client=self.client,
+                                          cfg=self._sort_ctx[1])
+                if res.get("errors") or res.get("error"):
+                    log.info("actions/email: auto-sort: %s",
+                             res.get("errors") or res.get("error"))
         finally:
             for op in ("close", "logout"):
                 try:
@@ -461,7 +480,33 @@ class EmailActionsSource(Source):
             "list_id": _dec(msg.get("List-Id"))[:120],
             "text": "" if headers_only else body_snippet(msg, _THREAD_TEXT),
             "mine": False,
+            "sort": self._sort_target(msg, headers_only),
         }
+
+    def _mail_sort_ctx(self):
+        """``(Ctx, cfg)`` for notification-mail detection, or None."""
+        try:
+            from aiforge_core.actions import mail_sort
+            cfg = mail_sort.normalise(self.common.get("mail_sort"))
+            if not cfg["enabled_targets"]:
+                return None
+            return mail_sort.Ctx(cfg), cfg
+        except Exception as exc:  # noqa: BLE001 — sorting never breaks a scan
+            log.info("actions/email: mail sort detection off: %s", exc)
+            return None
+
+    def _sort_target(self, msg, headers_only: bool) -> str:
+        ctx = getattr(self, "_sort_ctx", None)
+        if ctx is None or headers_only:
+            return ""
+        try:
+            from aiforge_core.actions import mail_sort
+            t, _why = mail_sort.classify(msg, ctx[0])
+            if t == "?":
+                t = mail_sort.classify_body(mail_sort.body_for_links(msg), ctx[0]) or ""
+            return t or ""
+        except Exception:  # noqa: BLE001
+            return ""
 
     def _sent_folder(self, srv, prev) -> str:
         cfg = str(self.cfg.get("sent_folder") or "").strip()

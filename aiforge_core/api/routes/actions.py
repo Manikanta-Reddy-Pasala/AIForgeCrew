@@ -13,6 +13,11 @@
 * ``POST /api/actions/items/{id}/enrich?force=1`` — AI summary etc. (sync)
 * ``POST /api/actions/items/{id}/draft``   — ``{"tone", "instructions"}`` → ``{"draft"}``
 * ``POST /api/actions/items/{id}/reply``   — ``{"text", "confirm": true, "to"?}``
+* ``POST /api/actions/mail-sort/preview``  — ``{"folders"?, "since_days"?}`` (read-only)
+* ``POST /api/actions/mail-sort/apply``    — ``{"confirm": true, "folders"?, "since_days"?,
+  "targets"?, "folder_names"?}``
+* ``GET  /api/actions/mail-sort/runs``     — move log, newest first
+* ``POST /api/actions/mail-sort/runs/{run_id}/undo`` — ``{"confirm": true}``
 
 Shapes are documented in ``aiforge_core/actions/README.md``.
 """
@@ -49,6 +54,18 @@ class _MarkSeen(BaseModel):
     source: str | None = None
     section: str | None = None
     needs_reply: bool | None = None
+
+
+class _SortBody(BaseModel):
+    folders: list[str] | str | None = None
+    since_days: float | None = None
+    targets: list[str] | str | None = None
+    folder_names: dict[str, str] | None = None
+    confirm: bool = False
+
+
+class _ConfirmBody(BaseModel):
+    confirm: bool = False
 
 
 def _check_source(source: "str | None") -> None:
@@ -161,6 +178,59 @@ def actions_mark_seen(body: _MarkSeen) -> dict:
     n = store.mark_seen(source=body.source, section=body.section,
                         needs_reply=body.needs_reply)
     return {"ok": True, "updated": n}
+
+
+@router.post("/api/actions/mail-sort/preview")
+def actions_mail_sort_preview(body: _SortBody | None = None) -> dict:
+    from aiforge_core.actions import mail_sort
+    b = body or _SortBody()
+    try:
+        return mail_sort.preview(b.folders, b.since_days, targets=b.targets,
+                                 folder_names=b.folder_names)
+    except Exception as exc:  # noqa: BLE001 — IMAP down / login refused: say so
+        return {"ok": False, "error": "imap_failed", "hint": _imap_hint(exc)}
+
+
+@router.post("/api/actions/mail-sort/apply")
+def actions_mail_sort_apply(body: _SortBody) -> dict:
+    from aiforge_core.actions import mail_sort
+    if not body.confirm:
+        return {"ok": False, "error": "confirm_required",
+                "hint": "send {\"confirm\": true} to move these emails"}
+    try:
+        return mail_sort.apply(body.folders, body.since_days, targets=body.targets,
+                               folder_names=body.folder_names, confirm=True,
+                               reason="user")
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "imap_failed", "hint": _imap_hint(exc)}
+
+
+@router.get("/api/actions/mail-sort/runs")
+def actions_mail_sort_runs(limit: int = Query(20, ge=1, le=50)) -> dict:
+    from aiforge_core.actions import mail_sort
+    return {"runs": mail_sort.runs(limit)}
+
+
+@router.post("/api/actions/mail-sort/runs/{run_id}/undo")
+def actions_mail_sort_undo(run_id: str, body: _ConfirmBody) -> dict:
+    from aiforge_core.actions import mail_sort
+    if not body.confirm:
+        return {"ok": False, "error": "confirm_required",
+                "hint": "send {\"confirm\": true} to move these emails back"}
+    if mail_sort.get_run(run_id) is None:
+        raise HTTPException(404, "no such mail sort run")
+    try:
+        return mail_sort.undo(run_id, confirm=True)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "imap_failed", "hint": _imap_hint(exc)}
+
+
+def _imap_hint(exc: Exception) -> str:
+    try:
+        from aiforge_core.net import tls
+        return tls.friendly_error(exc, "email")
+    except Exception:  # noqa: BLE001
+        return str(exc)[:300]
 
 
 @router.get("/api/actions/settings")

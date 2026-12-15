@@ -394,6 +394,40 @@ def _confirmed_email_ok(kind: str, upload: bool, recipients) -> bool:
     return True
 
 
+_MAILBOX_WRITE = threading.local()
+
+
+@contextlib.contextmanager
+def mailbox_write(reason: str):
+    """Writes to the user's OWN mailbox (create a folder, move / copy / flag
+    messages) that the user asked for: a click in Actions → "Sort Jira &
+    Confluence mail" with ``confirm: true``, or the owner's "keep sorting
+    automatically" setting.
+
+    No mail leaves the mailbox and nobody is contacted, but it is still an
+    ``email``-class write, so the unattended rule would refuse it. This lifts
+    the attendance check for ``email`` writes on this thread inside the block
+    that carry NO recipients (a send always carries them, so an ``email_send``
+    in here is still judged by the normal rule). The class switches
+    (``AIFORGE_EGRESS_OFF`` / ``AIFORGE_EMAIL_DISABLE``) and the host checks
+    still apply. ``reason`` is logged.
+    """
+    prev = getattr(_MAILBOX_WRITE, "reason", None)
+    _MAILBOX_WRITE.reason = reason or "mailbox organise"
+    try:
+        yield
+    finally:
+        _MAILBOX_WRITE.reason = prev
+
+
+def _mailbox_write_ok(kind: str, upload: bool, recipients) -> bool:
+    reason = getattr(_MAILBOX_WRITE, "reason", None)
+    if kind != "email" or upload or recipients or not reason:
+        return False
+    _log.info("egress: own-mailbox write (%s)", reason)
+    return True
+
+
 def allow(kind: str, url: str = "", *, method: str = "GET",
           upload: bool = False, recipients=None) -> dict | None:
     """``None`` when this may go out, else the refusal to hand back.
@@ -433,7 +467,8 @@ def allow(kind: str, url: str = "", *, method: str = "GET",
     if (is_write and kind in _ATTENDED_WRITE_CLASSES and not attended()
             and not _env_true("AIFORGE_UNATTENDED_WRITES")
             and not (not upload and _system_write_active(kind))
-            and not _confirmed_email_ok(kind, upload, recipients)):
+            and not _confirmed_email_ok(kind, upload, recipients)
+            and not _mailbox_write_ok(kind, upload, recipients)):
         # The gap this closes: approval is honoured in interactive chat, but an
         # autonomous run has no approver, so tool_gate degrades ASK to allow and
         # a pipeline could post to Jira or send mail with nobody watching.
@@ -550,6 +585,6 @@ def check(url: str = "") -> dict | None:
 
 
 __all__ = ["allow", "attended", "check", "class_off", "command_refusal",
-           "confirmed_email_send",
+           "confirmed_email_send", "mailbox_write",
            "fetch_allowed", "hard_off", "host_allowed", "is_local_host",
            "looks_like_search", "system_write", "urls_in_command"]
