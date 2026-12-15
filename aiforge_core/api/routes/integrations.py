@@ -86,6 +86,11 @@ def _friendly(result: dict, scope: str) -> dict:
     a 404 says which URL was tried and why that is not the token."""
     if not isinstance(result, dict):
         return result
+    import logging
+    logging.getLogger("aiforge.integrations").info(
+        "integration test %s → ok=%s error=%r base_url=%r auth=%s", scope,
+        result.get("ok"), result.get("error"), result.get("base_url"),
+        result.get("auth"))
     if str(result.get("error") or "").startswith("http 404"):
         _explain_404(result, scope)
     from aiforge_core.net import tls
@@ -405,3 +410,18 @@ def integrations_email_test() -> dict:
     """Live connectivity + auth check against the configured SMTP/IMAP."""
     from aiforge_core.runtime.tools.email_tool import email_test
     return _friendly(email_test(), "email")
+
+
+# ── Connection log (every Jira / Confluence / GitLab / Sonar / Black Duck call)
+@router.get("/api/integrations/log")
+def integrations_log(limit: int = 200, integration: str = "") -> dict:
+    from aiforge_core.runtime.tools import integration_log
+    return {"entries": integration_log.tail(limit, integration),
+            "path": str(integration_log.path())}
+
+
+@router.delete("/api/integrations/log")
+def integrations_log_clear() -> dict:
+    from aiforge_core.runtime.tools import integration_log
+    integration_log.clear()
+    return {"ok": True}

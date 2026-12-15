@@ -217,19 +217,38 @@ def http_request(method: str, url: str, *, headers: dict,
     from aiforge_core.net import egress as _egress
     if credential_exchange and body is not None:
         return {"ok": False, "error": "a credential exchange carries no body"}
+    from . import integration_log as _ilog
+    import time as _time
+    t0 = _time.monotonic()
     refusal = _egress.allow("integration", url,
                             method="GET" if credential_exchange else method)
     if refusal is not None:
+        _ilog.record(method=method, url=url, headers=headers, context=context,
+                     started=t0, error=f"refused by AIForge egress: "
+                     f"{refusal.get('error')}")
         return refusal
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=context) as r:
             raw = r.read(body_cap + 1)
+            status = getattr(r, "status", None)
+            final = getattr(r, "geturl", lambda: "")() or ""
     except urllib.error.HTTPError as exc:
-        return _http_error_envelope(exc, capture_headers)
+        env = _http_error_envelope(exc, capture_headers)
+        _ilog.record(method=method, url=url, headers=headers, context=context,
+                     started=t0, status=exc.code, error=env.get("error", ""),
+                     detail=env.get("detail", ""),
+                     final_url=getattr(exc, "url", "") or "",
+                     denied=env.get("denied_reason", ""))
+        return env
     except (OSError, ValueError) as exc:
-        return {"ok": False, "error": _transport_error(exc, url)}
+        err = _transport_error(exc, url)
+        _ilog.record(method=method, url=url, headers=headers, context=context,
+                     started=t0, error=err)
+        return {"ok": False, "error": err}
+    _ilog.record(method=method, url=url, headers=headers, context=context,
+                 started=t0, status=status, final_url=final or "")
     return _http_success_envelope(raw, body_cap, parse_json)
 
 
@@ -295,13 +314,24 @@ def http_get_bytes(url: str, *, headers: dict, timeout: int = 20,
     if context is not None:
         handlers.append(urllib.request.HTTPSHandler(context=context))
     opener = urllib.request.build_opener(*handlers)
+    from . import integration_log as _ilog
+    import time as _time
+    t0 = _time.monotonic()
     try:
         with opener.open(req, timeout=timeout) as r:
             raw = r.read(cap + 1)
+            _ilog.record(method="GET", url=url, headers=headers, context=context,
+                         started=t0, status=getattr(r, "status", None),
+                         final_url=getattr(r, "geturl", lambda: "")() or "")
     except urllib.error.HTTPError as exc:
+        _ilog.record(method="GET", url=url, headers=headers, context=context,
+                     started=t0, status=exc.code, error=f"http {exc.code}")
         return {"ok": False, "error": f"http {exc.code}"}
     except (OSError, ValueError) as exc:
-        return {"ok": False, "error": _transport_error(exc, url)}
+        err = _transport_error(exc, url)
+        _ilog.record(method="GET", url=url, headers=headers, context=context,
+                     started=t0, error=err)
+        return {"ok": False, "error": err}
     if len(raw) > cap:
         return {"ok": False, "error": "too_large", "limit": cap}
     return {"ok": True, "bytes": raw}

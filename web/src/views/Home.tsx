@@ -12,6 +12,7 @@ import {
 } from '../api';
 import { Icon } from '../icons';
 import { JiraCard, ConfluenceCard, GitlabCard, SonarCard, BlackduckCard, EmailCard } from '../components/Integrations';
+import { IntegrationLog } from '../components/IntegrationLog';
 import AgentSettings from './AgentSettings';
 import MemorySyncCard from './Home.MemorySyncCard';
 import FailoverCard from './Home.FailoverCard';
@@ -496,6 +497,7 @@ function IntegrationsTab() {
       {sub === 'sonar' && <SonarCard />}
       {sub === 'blackduck' && <BlackduckCard />}
       {sub === 'email' && <EmailCard />}
+      {sub !== 'email' && <IntegrationLog integration={sub} />}
     </div>
   );
 }

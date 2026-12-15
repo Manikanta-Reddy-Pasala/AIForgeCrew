@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { integrationsApi } from '../api';
 import { TriggersCard } from './TriggersCard';
+import { IntegrationLog } from './IntegrationLog';
 import { TlsNoVerifyToggle, TlsOffBadge } from './TlsToggle';
 
 const inputStyle = { width: '100%', maxWidth: 460, padding: '6px 8px', fontSize: 13 };
@@ -597,6 +598,8 @@ export function IntegrationsPanel({ defaultOpen = false }: Readonly<{ defaultOpe
           <EmailCard />
           {divider}
           <TriggersCard />
+          {divider}
+          <IntegrationLog />
         </div>
       )}
     </div>
