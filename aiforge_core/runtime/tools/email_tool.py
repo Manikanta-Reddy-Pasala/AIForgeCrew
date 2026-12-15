@@ -238,7 +238,9 @@ def _tls(c: dict):
     import ssl
 
     from aiforge_core.net import ssl as _net_ssl
-    return (_net_ssl.context_for(f"https://{c['host']}:{c['port']}")
+    # scope "email": the Email card's "Don't verify TLS certificate" (or the
+    # global switch) returns an UNVERIFIED context — see net.tls.
+    return (_net_ssl.context_for(f"https://{c['host']}:{c['port']}", "email")
             or ssl.create_default_context())
 
 
@@ -509,7 +511,9 @@ def _probe_side(c: dict, probe) -> dict | None:
     try:
         probe(c)
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "host": c["host"], "error": str(exc)}
+        from aiforge_core.net import tls as _tls
+        return {"ok": False, "host": c["host"],
+                "error": _tls.friendly_error(exc, "email")}
     return {"ok": True, "host": c["host"], "port": c["port"], "user": c["user"]}
 
 
