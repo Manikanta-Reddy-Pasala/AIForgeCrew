@@ -2,8 +2,15 @@
 a token pasted in the UI is ignored while JIRA_TOKEN is set."""
 from __future__ import annotations
 
+import pytest
+
 from aiforge_core.api.routes import integrations as r
 from aiforge_core.config import integrations
+
+
+@pytest.fixture(autouse=True)
+def _own_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("AIFORGE_CONFIG_DIR", str(tmp_path))
 
 
 def _clear(monkeypatch):

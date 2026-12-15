@@ -7,6 +7,7 @@ import { integrationsApi } from '../api';
 import { TriggersCard } from './TriggersCard';
 import { IntegrationLog } from './IntegrationLog';
 import { TlsNoVerifyToggle, TlsOffBadge } from './TlsToggle';
+import { SessionCookieField } from './SessionCookieField';
 
 const inputStyle = { width: '100%', maxWidth: 460, padding: '6px 8px', fontSize: 13 };
 
@@ -108,6 +109,7 @@ export function ConfluenceCard() {
                    value={user} onChange={e => setUser(e.target.value)} />
           </label>
         )}
+        <SessionCookieField name='confluence' />
         <TlsNoVerifyToggle checked={noVerify} onChange={setNoVerify} />
         <div className="row" style={{ gap: 8 }}>
           <button type="button" onClick={save} disabled={busy || !baseUrl.trim()}>Save</button>
@@ -211,6 +213,7 @@ export function JiraCard() {
                    value={user} onChange={e => setUser(e.target.value)} />
           </label>
         )}
+        <SessionCookieField name='jira' />
         <TlsNoVerifyToggle checked={noVerify} onChange={setNoVerify} />
         <div className="row" style={{ gap: 8 }}>
           <button type="button" onClick={save} disabled={busy || !baseUrl.trim()}>Save</button>
@@ -306,6 +309,7 @@ export function GitlabCard() {
           <input type="checkbox" checked={oauth} onChange={e => setOauth(e.target.checked)} />{' '}
           Token is OAuth (send as Bearer instead of PRIVATE-TOKEN)
         </label>
+        <SessionCookieField name='gitlab' />
         <TlsNoVerifyToggle checked={noVerify} onChange={setNoVerify} />
         <div className="row" style={{ gap: 8 }}>
           <button type="button" onClick={save} disabled={busy || !baseUrl.trim()}>Save</button>
@@ -402,6 +406,7 @@ function ScanCard({ kind }: Readonly<{ kind: 'sonar' | 'blackduck' }>) {
                  placeholder={hasToken ? '•••••• (leave blank to keep)' : 'paste a token'}
                  value={token} onChange={e => setToken(e.target.value)} />
         </label>
+        <SessionCookieField name={kind} />
         <TlsNoVerifyToggle checked={noVerify} onChange={setNoVerify} />
         <div className="row" style={{ gap: 8 }}>
           <button type="button" onClick={save} disabled={busy || !baseUrl.trim()}>Save</button>

@@ -230,15 +230,27 @@ def http_request(method: str, url: str, *, headers: dict,
                      f"{refusal.get('error')}")
         return refusal
     data = json.dumps(body).encode("utf-8") if body is not None else None
+    cookie = session_cookie_for(url)
+    if cookie and not any(k.lower() == "cookie" for k in headers):
+        headers = {**headers, "Cookie": cookie}
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    if cookie:
+        # A session cookie must never follow a redirect to another host.
+        handlers: list = [_StripAuthOnCrossHostRedirect()]
+        if context is not None:
+            handlers.append(urllib.request.HTTPSHandler(context=context))
+        _open = urllib.request.build_opener(*handlers).open
+        _kw: dict = {}
+    else:
+        _open, _kw = urllib.request.urlopen, {"context": context}
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=context) as r:
+        with _open(req, timeout=timeout, **_kw) as r:
             raw = r.read(body_cap + 1)
             status = getattr(r, "status", None)
             final = getattr(r, "geturl", lambda: "")() or ""
     except urllib.error.HTTPError as exc:
         login = login_redirect(url, getattr(exc, "url", "") or "")
-        env = (_login_refusal(url, login) if login
+        env = (_login_refusal(url, login, bool(cookie)) if login
                else _http_error_envelope(exc, capture_headers))
         _ilog.record(method=method, url=url, headers=headers, context=context,
                      started=t0, status=exc.code, error=env.get("error", ""),
@@ -253,7 +265,7 @@ def http_request(method: str, url: str, *, headers: dict,
         return {"ok": False, "error": err}
     login = login_redirect(url, final)
     if login:
-        env = _login_refusal(url, login)
+        env = _login_refusal(url, login, bool(cookie))
         _ilog.record(method=method, url=url, headers=headers, context=context,
                      started=t0, status=status, error=env["error"],
                      final_url=login)
@@ -285,18 +297,27 @@ def login_redirect(url: str, final_url: str) -> str:
     return final_url if _LOGIN_PATH.search(path + "/") else ""
 
 
-def _login_refusal(url: str, final_url: str) -> dict:
+def _login_refusal(url: str, final_url: str, had_cookie: bool = False) -> dict:
+    if had_cookie:
+        return {"ok": False,
+                "error": "http 401 (redirected to a sign-in page)",
+                "login_url": final_url,
+                "detail": (f"The server sent AIForge to its sign-in page "
+                           f"({final_url}) even with the saved browser session "
+                           "cookie: the session has expired or the cookie is "
+                           "incomplete. Copy a fresh Cookie value from the "
+                           "browser and save it again.")}
     return {"ok": False,
             "error": "http 401 (redirected to a sign-in page)",
             "login_url": final_url,
             "detail": (f"The server sent AIForge to its sign-in page "
                        f"({final_url}) instead of answering {url}: the token "
                        "was not accepted. A browser works because it carries "
-                       "your login session; AIForge only has the token. Check "
-                       "the token is valid for this server and of the type it "
-                       "accepts (e.g. a Jira Personal Access Token), or ask "
-                       "whoever runs the sign-in gateway in front of it to let "
-                       "API tokens through.")}
+                       "your login session; AIForge only has the token. Fix: "
+                       "paste your browser's session cookie in this "
+                       "integration's \"Browser session cookie\" field, or "
+                       "check the token is valid for this server and of the "
+                       "type it accepts (e.g. a Jira Personal Access Token).")}
 
 
 def _transport_error(exc: BaseException, url: str) -> str:
@@ -304,6 +325,38 @@ def _transport_error(exc: BaseException, url: str) -> str:
     how to fix it (CA bundle, or the integration's "Don't verify TLS")."""
     from aiforge_core.net import tls as _tls
     return _tls.friendly_error(exc, url=url)
+
+
+_SECRET_HEADERS = frozenset({"authorization", "cookie", "private-token"})
+
+
+def session_cookie_for(url: str) -> str:
+    """The browser session cookie the operator saved for the integration
+    ``url`` belongs to ("" when none). Used when a sign-in gateway in front
+    of the server accepts only a logged-in browser session, not the token."""
+    try:
+        from . import integration_log as _ilog
+        from aiforge_core.config import integrations
+        name = _ilog.integration_of(url)
+        if not name or name == "?":
+            return ""
+        stored = integrations.get(name) or {}
+        base = str(stored.get("base_url") or "").rstrip("/")
+        env_base = os.environ.get(f"{name.upper()}_BASE_URL", "").rstrip("/")
+        if not ((base and url.startswith(base)) or (env_base and url.startswith(env_base))):
+            return ""
+        return clean_cookie(str(stored.get("session_cookie") or ""))
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def clean_cookie(raw: str) -> str:
+    """A pasted Cookie value, normalised: a leading "Cookie:" dropped, line
+    breaks removed (they would split the HTTP header)."""
+    v = " ".join((raw or "").split())
+    if v.lower().startswith("cookie:"):
+        v = v[7:].strip()
+    return v
 
 
 class _StripAuthOnCrossHostRedirect(urllib.request.HTTPRedirectHandler):
@@ -318,7 +371,8 @@ class _StripAuthOnCrossHostRedirect(urllib.request.HTTPRedirectHandler):
                 nh = urllib.parse.urlsplit(newurl).hostname
                 if oh != nh:
                     for store in (new.headers, getattr(new, "unredirected_hdrs", {})):
-                        for k in [k for k in store if k.lower() == "authorization"]:
+                        for k in [k for k in store
+                                  if k.lower() in _SECRET_HEADERS]:
                             store.pop(k, None)
             except Exception:  # noqa: BLE001
                 pass

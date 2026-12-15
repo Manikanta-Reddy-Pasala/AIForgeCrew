@@ -464,3 +464,42 @@ def integrations_log_clear() -> dict:
     from aiforge_core.runtime.tools import integration_log
     integration_log.clear()
     return {"ok": True}
+
+
+# ── Browser session cookie (when a sign-in gateway refuses the token) ──────
+_COOKIE_SCOPES = ("jira", "confluence", "gitlab", "sonar", "blackduck")
+
+
+class _CookieBody(BaseModel):
+    cookie: str = ""
+
+
+@router.get("/api/integrations/{name}/session-cookie")
+def integrations_cookie_get(name: str) -> dict:
+    """Whether a browser session cookie is saved (never the value)."""
+    from fastapi import HTTPException
+    from aiforge_core.config import integrations
+    if name not in _COOKIE_SCOPES:
+        raise HTTPException(404, "unknown integration")
+    v = str((integrations.get(name) or {}).get("session_cookie") or "")
+    names = [p.split("=", 1)[0].strip() for p in v.split(";") if "=" in p]
+    return {"has_cookie": bool(v), "cookie_names": names[:20]}
+
+
+@router.put("/api/integrations/{name}/session-cookie")
+def integrations_cookie_set(name: str, body: _CookieBody) -> dict:
+    """Save (or, with an empty value, remove) the browser session cookie sent
+    with every request to this integration."""
+    from fastapi import HTTPException
+    from aiforge_core.config import integrations
+    from aiforge_core.runtime.tools._http_integration import clean_cookie
+    if name not in _COOKIE_SCOPES:
+        raise HTTPException(404, "unknown integration")
+    v = clean_cookie(body.cookie)
+    if v and "=" not in v:
+        raise HTTPException(400, "that is not a Cookie value (expected name=value; name2=value2)")
+    if len(v) > 16_000:
+        raise HTTPException(400, "cookie too long")
+    integrations.set_(name, {"session_cookie": v})
+    return integrations_cookie_get(name)
+

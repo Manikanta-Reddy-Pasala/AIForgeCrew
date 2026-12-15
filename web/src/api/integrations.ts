@@ -108,6 +108,15 @@ export const integrationsApi = {
     j<{ ok: boolean; base_url?: string; user?: string; version?: string; error?: string; detail?: string; hint?: string; token_used?: string; env_override?: string[] }>(
       `/integrations/${kind}/test`, { method: 'POST' }),
 
+  getSessionCookie: (name: string) =>
+    j<{ has_cookie: boolean; cookie_names?: string[] }>(`/integrations/${name}/session-cookie`),
+  setSessionCookie: (name: string, cookie: string) =>
+    j<{ has_cookie: boolean; cookie_names?: string[] }>(`/integrations/${name}/session-cookie`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cookie }),
+    }),
+
   getEmail: () => j<EmailCfg>('/integrations/email'),
   setEmail: (cfg: {
     smtp_host?: string; smtp_port?: number; smtp_user?: string; smtp_password?: string;
