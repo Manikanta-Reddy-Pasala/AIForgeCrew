@@ -202,9 +202,54 @@ async def _stdio_session(cfg: dict, op) -> Any:
 
 
 def _stdio_available() -> bool:
+    if not (_MCP_SDK_OK and _stdio_client is not None):
+        _install_sdk_once()
     return bool(_MCP_SDK_OK and _stdio_client is not None
                 and _ClientSession is not None
                 and _StdioServerParameters is not None)
+
+
+_SDK_INSTALL = {"tried": False, "error": ""}
+_SDK_LOCK = __import__("threading").Lock()
+
+
+def _install_sdk_once() -> None:
+    """The MCP SDK is not a core dependency (the lock is pinned to the
+    operator's package index), so the first stdio MCP call installs it into
+    AIForge's own venv with uv — through the same index run.sh uses (the
+    project's [tool.uv.index] / UV_DEFAULT_INDEX). Once per process.
+    AIFORGE_MCP_AUTO_INSTALL=0 turns it off; tests never install."""
+    global _ClientSession, _StdioServerParameters, _stdio_client, _MCP_SDK_OK
+    import os
+    if os.environ.get("AIFORGE_MCP_AUTO_INSTALL", "1").strip().lower() in ("0", "false", "no", "off"):
+        return
+    if "PYTEST_CURRENT_TEST" in os.environ and os.environ.get("AIFORGE_MCP_AUTO_INSTALL") != "1":
+        return
+    with _SDK_LOCK:
+        if _SDK_INSTALL["tried"] or _MCP_SDK_OK:
+            return
+        _SDK_INSTALL["tried"] = True
+        import importlib
+        import shutil
+        import subprocess
+        import sys
+        uv = shutil.which("uv") or os.path.join(os.path.dirname(sys.executable), "uv")
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))))
+        try:
+            proc = subprocess.run([uv, "pip", "install", "--python", sys.executable,
+                                   "mcp>=1.9"], cwd=root, capture_output=True,
+                                  text=True, timeout=600)
+            if proc.returncode != 0:
+                _SDK_INSTALL["error"] = (proc.stderr or proc.stdout)[-400:]
+                return
+            importlib.invalidate_caches()
+            from mcp import ClientSession as _CS
+            from mcp.client.stdio import StdioServerParameters as _SP, stdio_client as _sc
+            _ClientSession, _StdioServerParameters, _stdio_client = _CS, _SP, _sc
+            _MCP_SDK_OK = True
+        except Exception as exc:  # noqa: BLE001
+            _SDK_INSTALL["error"] = str(exc)[-400:]
 
 
 def _tool_summary(t: Any) -> dict[str, str]:
@@ -235,7 +280,9 @@ def _serialize_result(res: Any) -> Any:
 def _stdio_list_tools(endpoint: str, cfg: dict) -> dict[str, Any]:
     if not _stdio_available():
         return {"ok": False, "error": "mcp_sdk_unavailable", "endpoint": endpoint,
-                "detail": "the 'mcp' python SDK is not installed"}
+                "detail": "the 'mcp' python SDK is not installed"
+                + (f" and installing it failed: {_SDK_INSTALL['error']}"
+                   if _SDK_INSTALL["error"] else "")}
 
     async def _op(session):
         return await session.list_tools()
@@ -262,7 +309,9 @@ def _stdio_call_tool(endpoint: str, cfg: dict, tool: str,
                      arguments: dict[str, Any]) -> dict[str, Any]:
     if not _stdio_available():
         return {"ok": False, "error": "mcp_sdk_unavailable", "endpoint": endpoint,
-                "tool": tool, "detail": "the 'mcp' python SDK is not installed"}
+                "tool": tool, "detail": "the 'mcp' python SDK is not installed"
+                + (f" and installing it failed: {_SDK_INSTALL['error']}"
+                   if _SDK_INSTALL["error"] else "")}
 
     async def _op(session):
         return await session.call_tool(tool, arguments)

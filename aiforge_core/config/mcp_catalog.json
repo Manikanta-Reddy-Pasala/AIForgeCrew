@@ -1,46 +1,72 @@
 [
-  {
-    "id": "context7",
-    "name": "Context7",
-    "description": "Up-to-date library/framework docs and code examples, on demand.",
-    "transport": "http",
-    "url": "https://mcp.context7.com",
-    "homepage": "https://context7.com",
-    "needs_api_key": false,
-    "category": "docs"
+ {
+  "id": "atlassian-onprem",
+  "name": "Jira & Confluence (MCP)",
+  "description": "Jira and Confluence tools from the open-source mcp-atlassian server (Server/Data Center and Cloud), run as a LOCAL uvx process. Base URL, token, TLS setting and any saved sign-in session come from Integrations \u2192 Jira / Confluence on every call, so there is nothing to set here. Read-only by default: set READ_ONLY_MODE to false in its env to allow creating and editing issues/pages. Its calls go straight to your servers (not through AIForge's approvals or Egress rules).",
+  "transport": "stdio",
+  "command": "uvx",
+  "args": [
+   "mcp-atlassian"
+  ],
+  "env": {
+   "READ_ONLY_MODE": "true"
   },
-  {
-    "id": "custom-http",
-    "name": "Custom HTTP server",
-    "description": "Point AIForge at any FastMCP/SSE HTTP MCP server you host. Set the URL after installing.",
-    "transport": "http",
-    "url": "",
-    "homepage": "",
-    "needs_api_key": false,
-    "category": "custom"
-  },
-  {
-    "id": "filesystem-local",
-    "name": "Filesystem (local)",
-    "description": "Read/write files under a local directory via a LOCAL npx subprocess. Edit the last arg to the directory you want to expose before enabling.",
-    "transport": "stdio",
-    "command": "npx",
-    "args": ["-y", "@modelcontextprotocol/server-filesystem", "<cwd>"],
-    "url": "",
-    "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
-    "needs_api_key": false,
-    "category": "local"
-  },
-  {
-    "id": "git-local",
-    "name": "Git (local)",
-    "description": "Inspect a local git repository (log, diff, status) via a LOCAL npx subprocess. Edit the repository path arg before enabling.",
-    "transport": "stdio",
-    "command": "npx",
-    "args": ["-y", "@modelcontextprotocol/server-git", "--repository", "<repo>"],
-    "url": "",
-    "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/git",
-    "needs_api_key": false,
-    "category": "local"
-  }
+  "url": "",
+  "homepage": "https://github.com/sooperset/mcp-atlassian",
+  "needs_api_key": false,
+  "category": "work"
+ },
+ {
+  "id": "context7",
+  "name": "Context7",
+  "description": "Up-to-date library/framework docs and code examples, on demand.",
+  "transport": "http",
+  "url": "https://mcp.context7.com",
+  "homepage": "https://context7.com",
+  "needs_api_key": false,
+  "category": "docs"
+ },
+ {
+  "id": "custom-http",
+  "name": "Custom HTTP server",
+  "description": "Point AIForge at any FastMCP/SSE HTTP MCP server you host. Set the URL after installing.",
+  "transport": "http",
+  "url": "",
+  "homepage": "",
+  "needs_api_key": false,
+  "category": "custom"
+ },
+ {
+  "id": "filesystem-local",
+  "name": "Filesystem (local)",
+  "description": "Read/write files under a local directory via a LOCAL npx subprocess. Edit the last arg to the directory you want to expose before enabling.",
+  "transport": "stdio",
+  "command": "npx",
+  "args": [
+   "-y",
+   "@modelcontextprotocol/server-filesystem",
+   "<cwd>"
+  ],
+  "url": "",
+  "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
+  "needs_api_key": false,
+  "category": "local"
+ },
+ {
+  "id": "git-local",
+  "name": "Git (local)",
+  "description": "Inspect a local git repository (log, diff, status) via a LOCAL npx subprocess. Edit the repository path arg before enabling.",
+  "transport": "stdio",
+  "command": "npx",
+  "args": [
+   "-y",
+   "@modelcontextprotocol/server-git",
+   "--repository",
+   "<repo>"
+  ],
+  "url": "",
+  "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/git",
+  "needs_api_key": false,
+  "category": "local"
+ }
 ]

@@ -279,15 +279,86 @@ def enabled_stdio_servers() -> dict[str, dict]:
         if not r.get("enabled", True):
             continue
         if _is_stdio(r.get("transport") or "http") and r.get("command"):
+            env = dict(r.get("env") or {})
+            if r.get("catalog_id") == "atlassian-onprem":
+                env = {**atlassian_env(), **env}
             out[r.get("name") or r.get("id")] = {
                 "transport": "stdio",
-                "command": r.get("command"),
+                "command": _resolve_command(r.get("command")),
                 "args": list(r.get("args") or []),
-                "env": dict(r.get("env") or {}),
+                "env": env,
             }
     return out
 
 
+def _resolve_command(cmd: str) -> str:
+    """``uvx`` / ``npx`` from AIForge's own venv when they are not on PATH
+    (run.sh installs uv into the venv; a service PATH often lacks it)."""
+    import shutil
+    import sys
+    if not cmd or os.sep in cmd or shutil.which(cmd):
+        return cmd
+    cand = os.path.join(os.path.dirname(sys.executable), cmd)
+    return cand if os.path.exists(cand) else cmd
+
+
+def atlassian_env() -> dict:
+    """mcp-atlassian's settings, read LIVE from AIForge's own Jira /
+    Confluence integrations (so a new token, a TLS change or a renewed
+    sign-in session reach the MCP server on its next start): URL, Personal
+    Access Token (or username + password/API token when a User is set), TLS
+    verification, and the gateway session cookie as a custom header."""
+    out: dict = {}
+    try:
+        from aiforge_core.runtime.tools import _http_integration as h
+        from aiforge_core.net import tls
+    except Exception:  # noqa: BLE001
+        return out
+    for name, P in (("jira", "JIRA"), ("confluence", "CONFLUENCE")):
+        try:
+            c = h.integration_conf(name, P, str_fields=(("user", f"{P}_USER"),))
+        except Exception:  # noqa: BLE001
+            continue
+        if not c.get("base_url"):
+            continue
+        out[f"{P}_URL"] = c["base_url"]
+        if c.get("user"):
+            out[f"{P}_USERNAME"] = c["user"]
+            out[f"{P}_API_TOKEN"] = c.get("token", "")
+        elif c.get("token"):
+            out[f"{P}_PERSONAL_TOKEN"] = c["token"]
+        try:
+            if tls.off_for_url(c["base_url"], name):
+                out[f"{P}_SSL_VERIFY"] = "false"
+        except Exception:  # noqa: BLE001
+            pass
+        cookie = _fresh_cookie(name, c["base_url"])
+        if cookie and "," not in cookie:   # its header list is comma-separated
+            out[f"{P}_CUSTOM_HEADERS"] = f"Cookie={cookie}"
+    return out
+
+
+_COOKIE_CHECKED: dict = {}
+
+
+def _fresh_cookie(name: str, base: str) -> str:
+    """The integration's session cookie, renewed first (at most every 10 min)
+    when a gateway sign-in is saved — the MCP server cannot sign in itself."""
+    import time
+    from aiforge_core.runtime.tools import _http_integration as h
+    try:
+        from aiforge_core.runtime.tools import gateway_login
+        if gateway_login.status(name).get("has_login") and \
+                time.monotonic() - _COOKIE_CHECKED.get(name, -1e9) > 600:
+            _COOKIE_CHECKED[name] = time.monotonic()
+            path = gateway_login._TEST_PATH.get(name, "/")
+            h.http_request("GET", base + path, headers={"Accept": "application/json"},
+                           timeout=20)            # relogs in when redirected
+    except Exception:  # noqa: BLE001
+        pass
+    return h.session_cookie_for(base + "/")
+
+
 __all__ = ["load_catalog", "list_servers", "get_server", "add_server",
            "install_from_catalog", "update_server", "remove_server",
-           "enabled_endpoints", "enabled_stdio_servers"]
+           "enabled_endpoints", "enabled_stdio_servers", "atlassian_env"]
