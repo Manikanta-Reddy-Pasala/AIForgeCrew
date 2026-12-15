@@ -345,12 +345,63 @@ def _system_write_active(kind: str) -> bool:
     return kind == "integration" and bool(getattr(_SYSTEM_WRITE, "reason", None))
 
 
+_CONFIRMED_EMAIL = threading.local()
+
+
+def _addr_set(values) -> frozenset:
+    """Bare lower-cased addresses from str / list / "Name <a@b>, c@d"."""
+    from email.utils import getaddresses
+    if not values:
+        return frozenset()
+    if isinstance(values, str):
+        values = [values]
+    pairs = getaddresses([str(v) for v in values if v])
+    return frozenset(a.strip().lower() for _, a in pairs if a and "@" in a)
+
+
+@contextlib.contextmanager
+def confirmed_email_send(reason: str, recipients):
+    """ONE email the user reviewed and confirmed in the UI (Actions → Reply,
+    behind a confirm dialog) counts as attended.
+
+    The unattended-write rule refuses mail when no human is attached; an API
+    click has no chat session, so the user's own confirmed reply was refused
+    too. This lifts the attendance check for exactly one ``email`` write made
+    on this thread inside the block, and only when every recipient of that
+    send is in ``recipients`` (the thread's original participants). Anything
+    else — a second send, another recipient, an upload, an agent tool call
+    on another thread — is judged by the normal rule. ``reason`` is logged.
+    """
+    prev = getattr(_CONFIRMED_EMAIL, "state", None)
+    _CONFIRMED_EMAIL.state = {"reason": reason or "user confirmed",
+                              "recipients": _addr_set(recipients), "used": False}
+    try:
+        yield
+    finally:
+        _CONFIRMED_EMAIL.state = prev
+
+
+def _confirmed_email_ok(kind: str, upload: bool, recipients) -> bool:
+    st = getattr(_CONFIRMED_EMAIL, "state", None)
+    if kind != "email" or upload or not st or st["used"]:
+        return False
+    want = _addr_set(recipients)
+    if not want or not st["recipients"] or not want <= st["recipients"]:
+        return False
+    st["used"] = True
+    _log.info("egress: user-confirmed email send (%s) to %s",
+              st["reason"], ", ".join(sorted(want)))
+    return True
+
+
 def allow(kind: str, url: str = "", *, method: str = "GET",
-          upload: bool = False) -> dict | None:
+          upload: bool = False, recipients=None) -> dict | None:
     """``None`` when this may go out, else the refusal to hand back.
 
     ``kind`` is one of :data:`_CLASSES`. ``method`` decides read vs write;
     ``upload`` marks a call that carries a FILE rather than a sentence.
+    ``recipients`` (email sends) = every address the message goes to; it is
+    what a :func:`confirmed_email_send` block is checked against.
     """
     if kind not in _CLASSES:
         raise ValueError(f"unknown egress class: {kind!r}")
@@ -381,7 +432,8 @@ def allow(kind: str, url: str = "", *, method: str = "GET",
                          )}
     if (is_write and kind in _ATTENDED_WRITE_CLASSES and not attended()
             and not _env_true("AIFORGE_UNATTENDED_WRITES")
-            and not (not upload and _system_write_active(kind))):
+            and not (not upload and _system_write_active(kind))
+            and not _confirmed_email_ok(kind, upload, recipients)):
         # The gap this closes: approval is honoured in interactive chat, but an
         # autonomous run has no approver, so tool_gate degrades ASK to allow and
         # a pipeline could post to Jira or send mail with nobody watching.
@@ -498,5 +550,6 @@ def check(url: str = "") -> dict | None:
 
 
 __all__ = ["allow", "attended", "check", "class_off", "command_refusal",
+           "confirmed_email_send",
            "fetch_allowed", "hard_off", "host_allowed", "is_local_host",
            "looks_like_search", "system_write", "urls_in_command"]

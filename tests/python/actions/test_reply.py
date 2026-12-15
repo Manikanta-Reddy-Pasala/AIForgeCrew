@@ -171,3 +171,97 @@ def test_reply_email_fallback_plain_send(monkeypatch):
 def test_real_email_send_supports_threading():
     from aiforge_core.runtime.tools import email_tool
     assert reply.email_threading(email_tool.email_send) in ("args", "kwargs", None)
+
+
+# ── confirmed reply through the REAL email_send + egress check ────────────
+class _FakeSMTP:
+    def __init__(self, box):
+        self.box = box
+
+    def send_message(self, msg, to_addrs=None):
+        self.box.append((msg, list(to_addrs or [])))
+
+    def quit(self):
+        pass
+
+
+@pytest.fixture
+def smtp(monkeypatch):
+    """Real email_tool.email_send + real egress; only the SMTP socket is fake.
+    No chat session is attached (unattended) and no operator override."""
+    from aiforge_core.runtime.tools import email_tool
+    box: list = []
+    for k in ("AIFORGE_UNATTENDED_WRITES", "AIFORGE_EGRESS_OFF",
+              "AIFORGE_EMAIL_DISABLE"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(email_tool, "_smtp_conf", lambda: {
+        "host": "127.0.0.1", "port": 2525, "user": "", "password": "",
+        "from": "mani@acme.io", "starttls": False})
+    monkeypatch.setattr(email_tool, "_smtp_open", lambda c: _FakeSMTP(box))
+    monkeypatch.setattr(egress, "attended", lambda: False)
+    return box
+
+
+def test_confirmed_email_reply_sends_in_thread(client, smtp):
+    it = _email_item()
+    r = client.post(f"/api/actions/items/{q(it.id)}/reply",
+                    json={"text": "Will do.", "confirm": True}).json()
+    assert r["ok"], r
+    assert len(smtp) == 1
+    msg, rcpt = smtp[0]
+    assert rcpt == ["priya@x.io"]
+    assert msg["In-Reply-To"] == "<m2@x.io>"
+    assert "<m1@x.io>" in msg["References"] and "<m2@x.io>" in msg["References"]
+    assert msg["Subject"] == "Re: Release plan"
+    assert store.get(it.id)["state"] == "done"
+    assert getattr(egress._CONFIRMED_EMAIL, "state", None) is None   # scope closed
+
+
+def test_unconfirmed_email_reply_is_refused(client, smtp):
+    it = _email_item()
+    r = client.post(f"/api/actions/items/{q(it.id)}/reply",
+                    json={"text": "Will do."}).json()
+    assert r == {"ok": False, "error": "confirm_required",
+                 "hint": "send {\"confirm\": true} to post this reply"}
+    assert smtp == [] and store.get(it.id)["state"] == "new"
+
+
+def test_email_reply_to_someone_outside_the_thread_is_refused(client, smtp):
+    it = _email_item()
+    r = client.post(f"/api/actions/items/{q(it.id)}/reply",
+                    json={"text": "fyi", "confirm": True,
+                          "to": ["priya@x.io", "outsider@evil.io"]}).json()
+    assert not r["ok"] and r["error"] == "recipient_not_in_thread"
+    assert "outsider@evil.io" in r["hint"]
+    assert smtp == [] and store.get(it.id)["state"] == "new"
+    # narrowing to a participant (any case / display form) is fine
+    r = client.post(f"/api/actions/items/{q(it.id)}/reply",
+                    json={"text": "ok", "confirm": True,
+                          "to": "Priya <PRIYA@x.io>"}).json()
+    assert r["ok"] and smtp[0][1] == ["priya@x.io"]
+
+
+def test_confirmed_scope_rejects_extra_recipient_at_egress(smtp):
+    """Even inside the confirmed block, email_send to anyone else is refused
+    by the egress check itself, and the block covers ONE send only."""
+    from aiforge_core.runtime.tools import email_tool
+    with egress.confirmed_email_send("test", ["priya@x.io"]):
+        r = email_tool.email_send({"to": "priya@x.io", "cc": "boss@x.io",
+                                   "subject": "s", "body": "b"})
+        assert r["error"] == "unattended_write_refused"
+        assert email_tool.email_send({"to": "priya@x.io", "subject": "s",
+                                      "body": "b"})["ok"]
+        again = email_tool.email_send({"to": "priya@x.io", "subject": "s",
+                                       "body": "b"})
+        assert again["error"] == "unattended_write_refused"
+    assert len(smtp) == 1
+
+
+def test_agent_email_send_still_refused_when_unattended(smtp):
+    from aiforge_core.runtime.tools import email_tool
+    r = email_tool.email_send({"to": "priya@x.io", "subject": "s", "body": "b"})
+    assert r["ok"] is False and r["error"] == "unattended_write_refused"
+    # the integration-only system_write scope does not cover mail either
+    with egress.system_write("trigger status"):
+        r = email_tool.email_send({"to": "priya@x.io", "subject": "s", "body": "b"})
+    assert r["error"] == "unattended_write_refused" and smtp == []

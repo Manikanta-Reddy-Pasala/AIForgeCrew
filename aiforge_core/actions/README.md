@@ -279,7 +279,8 @@ Body `{"tone": "default"|"shorter"|"formal", "instructions"?: "…"}` →
 502 model failed.
 
 ### `POST /api/actions/items/{id}/reply`
-Body `{"text": "…", "confirm": true}`. Without `confirm: true` →
+Body `{"text": "…", "confirm": true, "to"?: ["…"]}` (`to`: email only, narrows
+the recipients; each must be a thread participant). Without `confirm: true` →
 `{"ok": false, "error": "confirm_required"}` and nothing is sent.
 → `{"ok": true, "url": "…|null", "item": {…}}` (item marked `done`,
 `detail.replied = {at, url}`, kept across rescans) or
@@ -293,8 +294,12 @@ Body `{"text": "…", "confirm": true}`. Without `confirm: true` →
 
 Jira / Confluence writes run inside `egress.system_write` (the user confirmed
 the text); the host must still be a configured writable integration host.
-Email keeps its own `email` egress class rule — if the install refuses
-unattended mail, that refusal comes back as `error` / `hint`.
+Email goes out inside `egress.confirmed_email_send`: the user's confirm makes
+that ONE send attended, and only when every recipient is a thread participant
+(`detail.reply.to`, else the sender). Another recipient →
+`{"ok": false, "error": "recipient_not_in_thread"}` (and the egress check
+refuses it too). An agent's own `email_send` with nobody attached is still
+`unattended_write_refused`.
 
 ## Confluence source
 

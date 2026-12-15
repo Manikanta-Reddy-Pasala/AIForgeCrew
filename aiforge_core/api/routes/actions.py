@@ -12,7 +12,7 @@
 * ``GET/PUT /api/actions/settings``
 * ``POST /api/actions/items/{id}/enrich?force=1`` — AI summary etc. (sync)
 * ``POST /api/actions/items/{id}/draft``   — ``{"tone", "instructions"}`` → ``{"draft"}``
-* ``POST /api/actions/items/{id}/reply``   — ``{"text", "confirm": true}``
+* ``POST /api/actions/items/{id}/reply``   — ``{"text", "confirm": true, "to"?}``
 
 Shapes are documented in ``aiforge_core/actions/README.md``.
 """
@@ -41,6 +41,8 @@ class _DraftBody(BaseModel):
 class _ReplyBody(BaseModel):
     text: str = ""
     confirm: bool = False
+    # email only: narrow the recipients (each must be a thread participant)
+    to: list[str] | str | None = None
 
 
 class _MarkSeen(BaseModel):
@@ -150,7 +152,7 @@ def actions_item_reply(item_id: str, body: _ReplyBody) -> dict:
                 "hint": "send {\"confirm\": true} to post this reply"}
     if store.get(item_id) is None:
         raise HTTPException(404, "no such item")
-    return reply.send(item_id, body.text)
+    return reply.send(item_id, body.text, to=body.to)
 
 
 @router.post("/api/actions/mark-seen")

@@ -275,13 +275,16 @@ def email_send(args: dict, _cwd: str | None = None) -> dict:
     # it is its own egress class AND always a write: an unattended run cannot
     # send unless the operator opted in.
     from aiforge_core.net import egress as _egress
-    refusal = _egress.allow("email", c["host"], method="POST")
+    to = _as_list(args.get("to"))
+    cc, bcc = _as_list(args.get("cc")), _as_list(args.get("bcc"))
+    # recipients: a user-confirmed reply (egress.confirmed_email_send) only
+    # covers the thread's own participants.
+    refusal = _egress.allow("email", c["host"], method="POST",
+                            recipients=to + cc + bcc)
     if refusal is not None:
         return refusal
-    to = _as_list(args.get("to"))
     if not to:
         return {"ok": False, "error": "missing 'to'"}
-    cc, bcc = _as_list(args.get("cc")), _as_list(args.get("bcc"))
     try:
         msg = _build_message(c, args, to, cc)
         srv = _smtp_open(c)
