@@ -146,12 +146,53 @@ def _build_message(c: dict, args: dict, to: list, cc: list) -> EmailMessage:
     if cc:
         msg["Cc"] = ", ".join(cc)
     msg["Subject"] = str(args.get("subject") or "")
+    in_reply_to, references = _thread_headers(args)
+    if in_reply_to:
+        msg["In-Reply-To"] = in_reply_to
+    if references:
+        msg["References"] = references
     body = str(args.get("body") or "")
     msg.set_content(body)
     html = args.get("html") or _markdown_html(body)
     if html:
         msg.add_alternative(str(html), subtype="html")
     return msg
+
+
+_MSG_ID = re.compile(r"<[^<>\s]+>")
+
+
+def _msg_ids(v) -> list[str]:
+    """Message-IDs from a str (space/comma separated) or list; bare ids get
+    their angle brackets. Anything with a line break is dropped (header
+    injection)."""
+    if not v:
+        return []
+    raw = v if isinstance(v, (list, tuple)) else [v]
+    out: list[str] = []
+    for x in raw:
+        s = str(x or "")
+        if "\r" in s or "\n" in s:
+            continue
+        found = _MSG_ID.findall(s)
+        if not found:
+            found = [f"<{t}>" for t in re.split(r"[\s,]+", s.strip()) if t]
+        for mid in found:
+            if mid not in out:
+                out.append(mid)
+    return out
+
+
+def _thread_headers(args: dict) -> "tuple[str, str]":
+    """``(In-Reply-To, References)`` header values for a reply in a thread
+    (both "" when ``in_reply_to``/``references`` are not given).
+    References defaults to the In-Reply-To id and always ends with it."""
+    irt = _msg_ids(args.get("in_reply_to"))
+    refs = _msg_ids(args.get("references"))
+    parent = irt[-1] if irt else ""
+    if parent and parent not in refs:
+        refs.append(parent)
+    return parent, " ".join(refs)
 
 
 # Signs a body is Markdown. A lone "- " line or a quoted "> " reply is plain
@@ -219,7 +260,9 @@ def _smtp_open(c: dict):
 def email_send(args: dict, _cwd: str | None = None) -> dict:
     """Send an email via SMTP. ``args``: ``to`` (str|list, required),
     ``subject``, ``body`` (plain text or Markdown — Markdown also goes out as
-    formatted HTML); optional ``html`` (wins), ``cc``, ``bcc``."""
+    formatted HTML); optional ``html`` (wins), ``cc``, ``bcc``;
+    ``in_reply_to`` (parent Message-ID) / ``references`` (str|list) send it
+    as a reply in that thread."""
     if _disabled():
         return {"ok": False, "error": _EMAIL_DISABLED_AIFORGE_EMAIL}
     c = _smtp_conf()
@@ -246,8 +289,11 @@ def email_send(args: dict, _cwd: str | None = None) -> dict:
         finally:
             with contextlib.suppress(Exception):
                 srv.quit()
-        return {"ok": True, "to": to, "cc": cc,
-                "subject": str(args.get("subject") or "")}
+        out = {"ok": True, "to": to, "cc": cc,
+               "subject": str(args.get("subject") or "")}
+        if msg["In-Reply-To"]:
+            out["in_reply_to"] = str(msg["In-Reply-To"])
+        return out
     except Exception as exc:  # noqa: BLE001 — never raise into the agent loop
         return {"ok": False, "error": str(exc)}
 
