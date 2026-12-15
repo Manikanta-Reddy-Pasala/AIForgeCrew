@@ -9,20 +9,10 @@ from datetime import datetime, timezone
 
 import pytest
 
-from aiforge_core.actions import sources as _sources
-
-# Importing the module registers it. Until it is in sources.BUILTIN, keep it
-# out of the registry so the scanner / route tests see only their sources.
-_sources._load_builtin()
-_WAS_BUILTIN = "confluence" in _sources._REGISTRY
-
-from aiforge_core.actions.sources.confluence import (  # noqa: E402
+from aiforge_core.actions.sources.confluence import (
     ConfluenceActionsSource, ConfluenceClient, build_diff_url, diff_storage,
     mention_ids,
 )
-
-if not _WAS_BUILTIN:
-    _sources.unregister("confluence")
 
 ME = {"type": "known", "accountId": "acc-me", "displayName": "Mani K",
       "email": "mani.k@acme.io"}

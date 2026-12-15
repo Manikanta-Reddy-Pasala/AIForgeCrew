@@ -45,7 +45,7 @@ import threading
 log = logging.getLogger("aiforge.actions")
 
 # Source modules shipped with AIForge, imported on first registry read.
-BUILTIN = ("jira",)
+BUILTIN = ("jira", "confluence", "email")
 
 _REGISTRY: dict[str, type] = {}
 _LOADED = False

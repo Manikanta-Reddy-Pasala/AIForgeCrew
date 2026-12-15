@@ -43,11 +43,18 @@ def fake():
     cls = type("FakeSrc", (Fake,), {"calls": [], "ok": True, "is_configured": True,
                                     "gate": None, "name": "fake"})
     register(cls)
-    # Only the fake: the real Jira source must not be scanned here.
+    # Only fakes: the real built-in sources (Jira, Confluence, Email) must not
+    # be scanned here (they would read this box's integration config).
     from aiforge_core.actions import sources
     sources._load_builtin()
-    sources._REGISTRY.pop("jira", None)
+    for name in sources.BUILTIN:
+        sources._REGISTRY.pop(name, None)
     return cls
+
+
+def by_src(r) -> dict:
+    """scan result rows keyed by source (assert on the sources a test cares about)."""
+    return {x["source"]: x for x in r["results"]}
 
 
 def make(name, **attrs):
@@ -60,7 +67,7 @@ def make(name, **attrs):
 def test_first_scan_uses_lookback_then_overlap(fake):
     t0 = time.time()
     r = scanner.scan_all()
-    assert r["ok"] and r["results"][0]["count"] == 1
+    assert r["ok"] and by_src(r)["fake"]["count"] == 1
     since, cursor, me = fake.calls[0]
     assert cursor is None and me["ids"] == ["me"]
     assert abs(since - (t0 - 7 * 86400)) < 5
@@ -77,8 +84,9 @@ def test_not_configured_and_disabled_are_never_scanned(fake):
     assert off.calls == []
     settings.put({"sources": {"fake": {"enabled": False}}})
     r = scanner.scan_all()
-    assert {x["source"]: x.get("skipped") for x in r["results"]} == {
-        "fake": "disabled", "off": "not_configured"}
+    res = by_src(r)
+    assert res["fake"].get("skipped") == "disabled"
+    assert res["off"].get("skipped") == "not_configured"
     assert len(fake.calls) == 1
 
 
@@ -86,7 +94,7 @@ def test_error_isolation_keeps_cursor_and_records_error(fake):
     bad = make("bad", ok=False)
     scanner.scan_all()
     r = scanner.scan_all()
-    res = {x["source"]: x for x in r["results"]}
+    res = by_src(r)
     assert res["fake"]["ok"] and not res["bad"]["ok"] and "boom" in res["bad"]["error"]
     assert not r["ok"]
     assert store.source_meta("bad")["last_error"] == "boom"
@@ -138,7 +146,8 @@ def test_scan_one_and_unknown(fake):
 def test_identity_failure_is_a_source_error(fake):
     fake.identity = lambda self: {"ok": False}
     r = scanner.scan_all()
-    assert not r["results"][0]["ok"] and "identity" in r["results"][0]["error"]
+    res = by_src(r)["fake"]
+    assert not res["ok"] and "identity" in res["error"]
     assert fake.calls == []
 
 

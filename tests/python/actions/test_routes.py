@@ -28,6 +28,19 @@ def fake_jira(monkeypatch):
     return fj
 
 
+@pytest.fixture(autouse=True)
+def other_sources_off(monkeypatch):
+    """Confluence / Email are built-in sources too; keep them "not configured"
+    so these Jira route tests never read this box's integration config."""
+    from aiforge_core.actions.sources import confluence, email
+    monkeypatch.setattr(confluence.ConfluenceActionsSource, "configured", lambda self: False)
+    monkeypatch.setattr(email.EmailActionsSource, "configured", lambda self: False)
+
+
+def by_src(r) -> dict:
+    return {x["source"]: x for x in r["results"]}
+
+
 @pytest.fixture
 def client():
     app = FastAPI()
@@ -41,8 +54,7 @@ def q(item_id: str) -> str:
 
 def test_scan_list_counts_state(client, fake_jira):
     r = client.post("/api/actions/scan", params={"wait": True}).json()
-    assert r["ok"] and r["results"][0]["source"] == "jira"
-    assert r["results"][0]["count"] == 2
+    assert r["ok"] and by_src(r)["jira"]["count"] == 2
 
     items = client.get("/api/actions/items").json()
     assert items["total"] == 2
@@ -124,6 +136,6 @@ def test_not_configured_jira_is_skipped(client, monkeypatch):
     fj.configured = lambda: False
     monkeypatch.setattr(jira_src, "JiraClient", lambda: fj)
     r = client.post("/api/actions/scan", params={"wait": True}).json()
-    assert r["results"] == [{"source": "jira", "ok": True, "skipped": "not_configured"}]
+    assert by_src(r)["jira"] == {"source": "jira", "ok": True, "skipped": "not_configured"}
     assert fj.jql == []
     assert client.get("/api/actions/status").json()["sources"]["jira"]["configured"] is False

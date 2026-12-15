@@ -13,12 +13,6 @@ import pytest
 
 from aiforge_core.actions.sources import email as src_mod
 from aiforge_core.actions.sources.email import EmailActionsSource, ImapClient
-from aiforge_core.actions import sources as _sources
-
-# Importing the module registers it; the other actions tests enumerate the
-# registry, so keep it out until the coordinator lists it in BUILTIN.
-if "email" not in _sources.BUILTIN:
-    _sources.unregister("email")
 
 ME = "mani@acme.io"
 NOW = time.time()
