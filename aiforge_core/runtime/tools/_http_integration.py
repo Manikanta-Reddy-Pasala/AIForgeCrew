@@ -11,9 +11,11 @@ and calls :func:`http_request` with a fully-built URL and headers.
 from __future__ import annotations
 
 import json
+import re
 import os
 import ssl
 import urllib.error
+import urllib.parse
 import urllib.request
 
 # Atlassian (Confluence / Jira DC) explains an auth denial in these response
@@ -235,7 +237,9 @@ def http_request(method: str, url: str, *, headers: dict,
             status = getattr(r, "status", None)
             final = getattr(r, "geturl", lambda: "")() or ""
     except urllib.error.HTTPError as exc:
-        env = _http_error_envelope(exc, capture_headers)
+        login = login_redirect(url, getattr(exc, "url", "") or "")
+        env = (_login_refusal(url, login) if login
+               else _http_error_envelope(exc, capture_headers))
         _ilog.record(method=method, url=url, headers=headers, context=context,
                      started=t0, status=exc.code, error=env.get("error", ""),
                      detail=env.get("detail", ""),
@@ -247,9 +251,52 @@ def http_request(method: str, url: str, *, headers: dict,
         _ilog.record(method=method, url=url, headers=headers, context=context,
                      started=t0, error=err)
         return {"ok": False, "error": err}
+    login = login_redirect(url, final)
+    if login:
+        env = _login_refusal(url, login)
+        _ilog.record(method=method, url=url, headers=headers, context=context,
+                     started=t0, status=status, error=env["error"],
+                     final_url=login)
+        return env
     _ilog.record(method=method, url=url, headers=headers, context=context,
                  started=t0, status=status, final_url=final or "")
     return _http_success_envelope(raw, body_cap, parse_json)
+
+
+_LOGIN_PATH = re.compile(
+    r"/(users/sign_in|sign_?in|log_?in(\.jsp|\.action)?|signon|sso|saml|"
+    r"oauth2?/authori[sz]e|auth/realms|adfs|idp)(/|$|\?|#|\.)", re.I)
+
+
+def login_redirect(url: str, final_url: str) -> str:
+    """The sign-in page a request was redirected to, or "".
+
+    A login gateway (SSO proxy, Okta/Keycloak/ADFS, a site's own sign-in
+    page) answers a request it does not accept by REDIRECTING to its login
+    page instead of saying 401. urllib follows that, so the caller saw the
+    login page's own status (often 404 or 200 HTML) — "http 404" for what is
+    really "your token was not accepted"."""
+    if not final_url or final_url == url:
+        return ""
+    try:
+        path = urllib.parse.urlsplit(final_url).path or ""
+    except ValueError:
+        return ""
+    return final_url if _LOGIN_PATH.search(path + "/") else ""
+
+
+def _login_refusal(url: str, final_url: str) -> dict:
+    return {"ok": False,
+            "error": "http 401 (redirected to a sign-in page)",
+            "login_url": final_url,
+            "detail": (f"The server sent AIForge to its sign-in page "
+                       f"({final_url}) instead of answering {url}: the token "
+                       "was not accepted. A browser works because it carries "
+                       "your login session; AIForge only has the token. Check "
+                       "the token is valid for this server and of the type it "
+                       "accepts (e.g. a Jira Personal Access Token), or ask "
+                       "whoever runs the sign-in gateway in front of it to let "
+                       "API tokens through.")}
 
 
 def _transport_error(exc: BaseException, url: str) -> str:
