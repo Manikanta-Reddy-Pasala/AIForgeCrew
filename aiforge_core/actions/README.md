@@ -1,0 +1,196 @@
+# Actions inbox — backend core
+
+Scans the configured Jira / Confluence / Email on a schedule and keeps one
+list of "things that need you", with the user's own state (seen / done /
+snoozed) kept across rescans.
+
+```
+periodic loop (every 60 s) ─► scanner.tick ─► due? (interval_s, default 900)
+                                   │
+                    scan_all ── lock (never two passes at once)
+                       │ for each registered source: enabled? configured?
+                       │   identity() (cached 6 h) → src.me
+                       │   scan(since = last_ok - 120 s | now - lookback_days, cursor)
+                       ▼
+                  store.upsert (actions.db)  → prune(retention_days)
+```
+
+| Module | What |
+|---|---|
+| `model.py` | `ActionItem`, sections per tab, stable ids `"{source}:{native_id}:{kind}"` |
+| `store.py` | SQLite `$AIFORGE_CONFIG_DIR/actions.db` (`AIFORGE_ACTIONS_DB_PATH` overrides): items + per-source cursor/last scan/error/identity |
+| `settings.py` | `$AIFORGE_CONFIG_DIR/actions_settings.json`, GET/PUT merge |
+| `unanswered.py` | `needs_reply(thread, identity)` — the one "waiting on you" rule |
+| `scanner.py` | `scan_all`, `scan_one`, `tick`, `status`, periodic registration |
+| `sources/` | one module per system; `sources/jira.py` ships here |
+
+## Adding a source (Confluence, Email)
+
+1. Create `aiforge_core/actions/sources/<name>.py`:
+
+```python
+from aiforge_core.actions.model import ActionItem, item_id, person
+from aiforge_core.actions.sources import Source, register
+from aiforge_core.actions.unanswered import Me, needs_reply
+
+@register
+class ConfluenceSource(Source):
+    name = "confluence"                 # one of model.SOURCES
+    label = "Confluence"
+    default_settings = {"enabled": True, "spaces": []}   # lists are cleaned/merged
+
+    def configured(self) -> bool: ...   # cheap, never raises
+    def identity(self) -> dict:         # {"ok", "ids", "names", "emails", "display"}
+        ...
+    def scope(self) -> str:             # status card text, e.g. "ENG, PLAT"
+        return ", ".join(self.cfg.get("spaces") or [])
+    def scan(self, since: float, cursor):
+        # self.cfg = this source's settings, self.common = global settings,
+        # self.me = cached identity. Return (items, new_cursor). Raise on failure.
+        ...
+```
+
+2. Add `"<name>"` to `BUILTIN` in `sources/__init__.py`.
+
+That is all: settings, status, counts, scan and the API pick it up by name.
+
+Rules for `scan`:
+- Item ids must be stable across scans: `item_id(source, native_id, kind)`.
+  Re-emitting an item is expected (overlap window) — the store keeps user state.
+- If the event behind an id is newer (`occurred_at` moved forward), an item the
+  user marked seen/done comes back as `new`. Snoozed items stay snoozed.
+- `needs_reply` always follows the latest scan; re-emit an item with
+  `needs_reply=False` once the user answered and it leaves "Waiting on you".
+- Use `unanswered.needs_reply(thread, self.me)`; a thread message is
+  `{"author", "at", "text", "mentions"?, "reply_to"?, "to"?, "direct"?}`.
+  Set `detail["mentioned"] = True` on items whose wait is a mention
+  (they land in the "Mentions" sub-section of "Waiting on you").
+- `section` must be one of `model.SECTIONS[source]`.
+- Tests: `tests/python/actions/` — use a fake client, never a real server.
+
+## Item kinds and sections
+
+| source | kind | section |
+|---|---|---|
+| jira | `assigned` | Assigned to you |
+| jira | `status_change` | Status changes |
+| jira | `comment`, `mention` | New comments |
+| confluence | `new_page` | New pages |
+| confluence | `updated_page` | Updated pages |
+| confluence | `page_comment`, `mention` | Comments on your pages |
+| email | `needs_reply` | Needs reply |
+| email | `important` | Important updates |
+
+"Waiting on you" = `needs_reply=true` (any source), oldest wait first; its
+sub-section is `Mentions` (kind `mention` or `detail.mentioned`) else
+`Direct to you` (`model.waiting_section`).
+
+## API contract (all under the normal API token)
+
+Item ids contain `:` and `#` — URL-encode them (`encodeURIComponent`) in paths.
+
+### `GET /api/actions/items`
+
+Query: `source`, `section`, `kind`, `since` (epoch s, on `occurred_at`),
+`include_done` (bool, default false — also includes active snoozes),
+`q` (search title/snippet/container/author/summary), `needs_reply` (bool),
+`order` (`newest` default | `oldest`; `needs_reply=true` defaults to oldest
+wait first), `limit` (≤1000, default 200), `offset`.
+
+```json
+{"total": 12,
+ "items": [{
+   "id": "jira:AF-512#10042:mention",
+   "source": "jira", "kind": "mention", "section": "New comments",
+   "title": "AF-512 · Standalone DC should reduce stock",
+   "url": "https://jira.example/browse/AF-512",
+   "author": {"name": "Arjun Mehta", "initials": "AM"},
+   "container": "AF",
+   "occurred_at": 1765800300.0,
+   "needs_reply": true, "waiting_since": 1765800300.0, "waiting_s": 120540.0,
+   "snippet": "@Mani K the migration touches productTxn — backfill?",
+   "detail": {"issue_key": "AF-512", "status": "In Review",
+              "where": "AF · In Review", "relation": "assigned to you",
+              "priority": "High", "due": "", "type": "Task",
+              "comment_id": "10042", "mentioned": true,
+              "thread": [{"who": "Arjun Mehta", "at": 1765800300.0,
+                          "text": "…", "mine": false, "target": true}]},
+   "ai_summary": null,
+   "state": "new", "snoozed_until": null,
+   "first_seen": 1765800400.0, "updated_at": 1765800400.0}]}
+```
+
+`detail` keys by kind (all optional — render what is there):
+- jira all: `issue_key, status, where, relation, priority, due, type`
+- `status_change`: `status_from, status_to`
+- `comment` / `mention`: `comment_id, thread[], mentioned`
+- confluence `updated_page`: `version_from, version_to, diff_url, changes[]`
+  (`[["add"|"edit"|"del", "text"], …]`)
+- any: `related[]` (`{"source","key","title","state"}`)
+
+### `GET /api/actions/items/{id}` → one item (404 if unknown)
+
+### `GET /api/actions/counts`
+
+Open items only (not done, not in an active snooze); `unread` = state `new`.
+```json
+{"waiting": {"total": 5, "unread": 4},
+ "all_today": {"total": 7, "unread": 5},
+ "all": {"total": 15, "unread": 9},
+ "jira": {"total": 5, "unread": 3},
+ "confluence": {"total": 0, "unread": 0},
+ "email": {"total": 0, "unread": 0},
+ "sections": {"jira": {"Assigned to you": 2, "Status changes": 2, "New comments": 1},
+              "confluence": {}, "email": {},
+              "waiting": {"Mentions": 3, "Direct to you": 2}}}
+```
+
+### `GET /api/actions/status`
+```json
+{"sources": {"jira": {"label": "Jira", "configured": true, "enabled": true,
+                      "connected": true, "scope": "AF, OPS",
+                      "last_scan_at": 1765800400.0, "last_ok_at": 1765800400.0,
+                      "last_error": "", "last_count": 9,
+                      "identity": {"display": "Mani K", "ids": ["…"], "emails": ["…"]}}},
+ "last_scan_at": 1765800400.0, "next_scan_at": 1765801300.0,
+ "interval_s": 900, "interval_env_managed": false, "scanning": false}
+```
+`connected` = configured and the last scan succeeded. `next_scan_at` is null
+when automatic scans are off. A source not registered yet (e.g. email before
+its agent lands) is simply absent — show it as "not configured".
+
+### `POST /api/actions/scan[?source=jira][&wait=true]`
+- default: starts in the background → `{"ok": true, "started": true}`;
+  already running → `{"ok": false, "busy": true, "error": "…"}`. Poll
+  `/status` (`scanning`) then refetch.
+- `wait=true` → the pass result:
+```json
+{"ok": true, "pruned": 0, "scanned_at": 1765800400.0,
+ "results": [{"source": "jira", "ok": true, "count": 9,
+              "inserted": 3, "updated": 6, "resurfaced": 0},
+             {"source": "email", "ok": true, "skipped": "not_configured"}]}
+```
+Unknown source → 404.
+
+### `POST /api/actions/items/{id}/state`
+Body `{"action": "seen"|"done"|"snooze"|"undo", "until": <epoch s, snooze only>}`
+→ `{"ok": true, "item": {…}}`. `undo` restores the state before the last
+change (never back into a snooze). 400 bad action / snooze without a future
+`until`; 404 unknown id.
+
+### `POST /api/actions/mark-seen`
+Body `{"source"?: "jira", "section"?: "Status changes", "needs_reply"?: true}`
+→ `{"ok": true, "updated": 4}` (every matching `new` item → `seen`).
+
+### `GET /api/actions/settings` / `PUT /api/actions/settings`
+PUT merges (per source too) and returns the same shape as GET:
+```json
+{"interval_s": 900, "only_involving_me": true, "lookback_days": 7,
+ "retention_days": 30, "ai_summary": true, "flag_important_mail": true,
+ "notify_waiting_h": 24, "skip_bots": true,
+ "sources": {"jira": {"enabled": true, "projects": ["AF", "OPS"]}},
+ "effective_interval_s": 900, "interval_env_managed": false}
+```
+`interval_s`: 0 = only on "Scan now"; otherwise clamped to 60 s … 24 h.
+`AIFORGE_ACTIONS_SCAN_S` overrides it (`interval_env_managed: true`).
+List values accept an array, or a comma-separated string for keys the source declares as lists in `default_settings`.
