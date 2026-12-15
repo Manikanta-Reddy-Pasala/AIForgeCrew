@@ -50,12 +50,20 @@ def ports() -> set[int]:
     return out or {22}
 
 
-def _allowlist() -> list[str]:
+def _policy() -> tuple[list[str], bool]:
+    """(hosts, allow_all) from the controller's file, re-read per connection
+    so a Settings change applies at once. Unreadable: nothing, switch off."""
     try:
         with open(os.path.join(POLICY, "hosts.json")) as f:
-            return [str(h).lower() for h in json.load(f).get("hosts") or []]
+            data = json.load(f) or {}
+        return ([str(h).lower() for h in data.get("hosts") or []],
+                bool(data.get("allow_all")))
     except (OSError, ValueError, AttributeError):
-        return []
+        return [], False
+
+
+def _allowlist() -> list[str]:
+    return _policy()[0]
 
 
 def allowed(host: str, port: int) -> str | None:
@@ -75,8 +83,10 @@ def allowed(host: str, port: int) -> str | None:
     if ip is not None and _bad_ip(ip):
         return "not a reachable address"
     if m == "allowlist":
-        names = _allowlist()
-        if not any(h == n or h.endswith("." + n) for n in names):
+        names, everything = _policy()
+        # "Allow all outbound hosts" (Settings) opens SSH too — the web proxy
+        # already follows it; this exit used to read only the host list.
+        if not everything and not any(h == n or h.endswith("." + n) for n in names):
             return f"{h} is not on the network allowlist"
     return None
 

@@ -72,6 +72,13 @@ def _aiforge_install_egress_guard():
         except Exception:
             return None
 
+    def _every_host_allowed():
+        try:
+            from aiforge_core.config.egress_hosts import allow_all as _aa
+            return bool(_aa())
+        except Exception:
+            return False
+
     def _is_public(addr):
         try:
             import ipaddress
@@ -105,7 +112,13 @@ def _aiforge_install_egress_guard():
             return                      # AF_UNIX and friends: not egress
         if str(host) in _allowed_addrs or not _is_public(host):
             return
-        why = _policy_refusal(host) or "host is not on the egress allowlist"
+        why = _policy_refusal(host)
+        if why is None and _every_host_allowed():
+            # "Allow all outbound hosts": a public address is as reachable as
+            # a name. The fallback below used to refuse it anyway, as "not on
+            # the egress allowlist", with the switch on.
+            return
+        why = why or "host is not on the egress allowlist"
         raise OSError(
             "AIForge egress policy refuses a connection to %s: %s" % (host, why))
 

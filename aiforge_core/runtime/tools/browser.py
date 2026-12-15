@@ -217,8 +217,25 @@ def _allowlist_ok(url: str) -> bool:
         # over every allowlist.
         if _egress.hard_off():
             return False
-        return _matches_operator_allowlist(host, raw)
+        if _matches_operator_allowlist(host, raw):
+            return True
+        # "Allow all outbound hosts" (Settings / AIFORGE_EGRESS_ALLOW_ALL) is
+        # the admin opening every PUBLIC host, and it outranks this list:
+        # run.sh sets it to "127.0.0.1,localhost" by default, which kept
+        # `browse` on this machine with the switch on. The open path still
+        # SSRF-guards (no metadata, no private LAN by a public-looking name).
+        if _every_host_allowed():
+            return _open_browsing_ok(url)
+        return False
     return _open_browsing_ok(url)
+
+
+def _every_host_allowed() -> bool:
+    try:
+        from aiforge_core.config.egress_hosts import allow_all
+        return bool(allow_all())
+    except Exception:  # noqa: BLE001 — fail closed: the narrower list decides
+        return False
 
 
 def _record(run_id: str, entry: dict[str, Any]) -> None:

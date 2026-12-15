@@ -397,9 +397,9 @@ def _approval_gate(name, args, cwd, session_id, convo):
         result = {"ok": False, "blocked": "policy",
                   "error": f"'{name}' is denied by policy: {verdict['reason']}"}
         yield {"type": "tool", "name": name, "args": args, "result": result}
-        from .._blocked import GUIDANCE
+        from .._blocked import guidance
         kind = "egress" if "host_not_allowed" in str(verdict.get("reason")) else "policy"
-        seen = {"next_step": GUIDANCE[kind], **result}
+        seen = {"next_step": guidance(kind), **result}
         convo.append({"role": "user",
                       "content": f"OBSERVATION: {json.dumps(seen)}"})
         return "continue"

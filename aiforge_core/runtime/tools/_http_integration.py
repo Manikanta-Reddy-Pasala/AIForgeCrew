@@ -257,7 +257,15 @@ def http_get_bytes(url: str, *, headers: dict, timeout: int = 20,
         try:
             h = urllib.parse.urlsplit(url).hostname
             if h and h.lower() != allow_host.lower():
-                return {"ok": False, "error": "host_not_allowed", "host": h}
+                # Not the egress list: this pins a CREDENTIALED fetch to the
+                # integration's own host so the token never goes elsewhere.
+                # Named "host_not_allowed" it was classed as an egress block
+                # and the model told the user to add the host in Settings →
+                # Egress — which cannot help, and is wrong with allow-all on.
+                return {"ok": False, "error": "foreign_host_refused", "host": h,
+                        "hint": (f"{h} is not the integration's own host "
+                                 f"({allow_host}); its credentials are only "
+                                 "sent there. Ask the user for the file.")}
         except Exception:  # noqa: BLE001
             return {"ok": False, "error": "bad_url"}
     # ...and the egress policy regardless. `allow_host` is OPTIONAL, so it

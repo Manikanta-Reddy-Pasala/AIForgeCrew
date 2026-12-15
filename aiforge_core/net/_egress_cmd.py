@@ -97,11 +97,30 @@ def _is_pusher(token: str) -> bool:
     return token.rsplit("/", 1)[-1].lower() in _PUSH_COMMANDS
 
 
+# Pushers that ALWAYS send our bytes out: a copy/login to a remote shell or a
+# mail client. The rest of _PUSH_COMMANDS (package managers, cloud and registry
+# CLIs) mostly READ — `pip install <url>`, `npm install <url>`, `docker pull` —
+# and push only with a write verb (`twine upload`, `npm publish`, `aws s3 cp`).
+# Counting every `pip` line as a write refused a plain download from any host
+# that is not a configured integration, even with "Allow all outbound hosts"
+# on, and told the user to add the host to Egress (which grants reads only).
+_ALWAYS_PUSHERS = frozenset({"scp", "rsync", "sftp", "ssh", "mail", "mailx",
+                             "sendmail", "mutt"})
+
+
 def _writes_data(tokens: list[str], text: str) -> bool:
     """Does this command line send OUR bytes out, rather than pull bytes in?"""
-    if any(_is_pusher(t) for t in tokens):
+    names = [t.rsplit("/", 1)[-1].lower() for t in tokens]
+    if any(n in _ALWAYS_PUSHERS for n in names):
         return True
-    if any(t in _UPLOAD_FLAGS for t in tokens):
+    if any(n in _PUSH_COMMANDS for n in names) and any(
+            n in _CLOUD_WRITE_VERBS for n in names):
+        return True
+    if "git" in names and "push" in names:
+        return True             # `git push <url>` sends our commits out
+    # Upload flags are CURL/WGET flags: `pip download -d DIR` and `uv -d` mean
+    # a directory, not a request body.
+    if any(t in _UPLOAD_FLAGS for t in tokens) and any(_is_fetcher(t) for t in tokens):
         return True
     for i, tok in enumerate(tokens[:-1]):
         if tok in ("-X", "--request") and tokens[i + 1].upper() in _WRITE_METHOD_ARGS:
@@ -349,9 +368,15 @@ def command_refusal(cmd: str) -> dict | None:
         if refusal is not None:
             return {**refusal,
                     "error": f"{refusal.get('error')} (via a shell command)",
-                    "hint": (str(refusal.get("hint") or "") +
-                             " Reaching it with curl / wget / a notebook cell "
-                             "is the SAME request through another transport — "
-                             "it is refused too. Ask the user to add the host "
-                             "in Settings -> Egress, or to paste the content.")}
+                    "hint": (str(refusal.get("hint") or "") + _REROUTE_NOTE)}
     return None
+
+
+# Appended to every shell refusal. It used to end "Ask the user to add the host
+# in Settings -> Egress" for EVERY reason — cleartext http, a write, a search
+# engine, the metadata address — so with "Allow all outbound hosts" on the
+# agent still told the user to add a host to Egress, which changes nothing for
+# any of those. Only the host-list refusal (whose own hint already says how to
+# add a host, and which cannot happen with the switch on) names Settings.
+_REROUTE_NOTE = (" Reaching it with curl / wget / a notebook cell is the SAME "
+                 "request through another transport — it is refused too.")

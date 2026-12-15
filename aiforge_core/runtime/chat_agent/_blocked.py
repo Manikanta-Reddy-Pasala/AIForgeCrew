@@ -52,6 +52,50 @@ GUIDANCE = {
         "a different approach to the goal, or ask the user."),
 }
 
+# With "Allow all outbound hosts" on, the two texts above are wrong: no host is
+# outside the allowlist, and a failure to connect is a real network fault (no
+# DNS, a dead proxy, a host that is down), not policy. Telling the user to
+# "allow the host in Settings → Egress" there sends them to a switch that is
+# already on — the owner's report of 12-15.
+_GUIDANCE_ALLOW_ALL = {
+    "egress": (
+        "REFUSED: this destination was refused by a rule that is NOT the host "
+        "allowlist (every host is allowed on this install) — read the error and "
+        "hint above for the actual reason (for example a credential that may "
+        "only go to its own integration host, cleartext http, or a write to a "
+        "host that is not a configured integration). Do NOT retry it or reach "
+        "it another way. Change approach and use " + _AVAILABLE + ", or tell "
+        "the user exactly what was refused and why. Do not ask them to change "
+        "Egress settings: every host is already allowed."),
+    "network": (
+        "The connection FAILED — this is a network fault, not policy: every "
+        "outbound host is allowed on this install. Read the error for the real "
+        "cause: 'could not resolve host' / name resolution = DNS (typo in the "
+        "host, or no DNS here); a proxy error = the outbound proxy is down or "
+        "unreachable; a timeout / no route = the host is down or the network "
+        "is out. Do NOT retry the same thing in a loop or reroute it. Check the "
+        "host name once; otherwise change approach and use " + _AVAILABLE +
+        ", and tell the user the actual cause. Do not ask them to change Egress "
+        "settings: every host is already allowed."),
+}
+
+
+def _every_host_allowed() -> bool:
+    try:
+        from aiforge_core.config.egress_hosts import allow_all
+        return bool(allow_all())
+    except Exception:  # noqa: BLE001 — unknown: keep the default texts
+        return False
+
+
+def guidance(kind: str) -> str:
+    """The ``next_step`` text for a block of ``kind``, worded for the switch
+    as it is RIGHT NOW (Settings changes apply without a restart)."""
+    if kind in _GUIDANCE_ALLOW_ALL and _every_host_allowed():
+        return _GUIDANCE_ALLOW_ALL[kind]
+    return GUIDANCE[kind]
+
+
 _STOP_AFTER = 2
 
 
@@ -86,11 +130,11 @@ def for_model(st, name: str, result):
         st.blocked_hits = hits
     except AttributeError:
         pass
-    step = GUIDANCE[kind]
+    step = guidance(kind)
     if hits >= _STOP_AFTER:
         step = (f"This is the {hits}th blocked outside attempt in this turn — "
                 "STOP trying to reach outside. " + step)
     return {**result, "next_step": step}
 
 
-__all__ = ["classify", "for_model", "GUIDANCE"]
+__all__ = ["classify", "for_model", "guidance", "GUIDANCE"]
