@@ -10,6 +10,9 @@
   "snooze"|"undo", "until": epoch}``
 * ``POST /api/actions/mark-seen``          — ``{"source", "section", "needs_reply"}``
 * ``GET/PUT /api/actions/settings``
+* ``POST /api/actions/items/{id}/enrich?force=1`` — AI summary etc. (sync)
+* ``POST /api/actions/items/{id}/draft``   — ``{"tone", "instructions"}`` → ``{"draft"}``
+* ``POST /api/actions/items/{id}/reply``   — ``{"text", "confirm": true}``
 
 Shapes are documented in ``aiforge_core/actions/README.md``.
 """
@@ -28,6 +31,16 @@ router = APIRouter()
 class _StateBody(BaseModel):
     action: str
     until: float | None = None
+
+
+class _DraftBody(BaseModel):
+    tone: str = "default"
+    instructions: str | None = None
+
+
+class _ReplyBody(BaseModel):
+    text: str = ""
+    confirm: bool = False
 
 
 class _MarkSeen(BaseModel):
@@ -97,6 +110,47 @@ def actions_item_state(item_id: str, body: _StateBody) -> dict:
     if it is None:
         raise HTTPException(404, "no such item")
     return {"ok": True, "item": it}
+
+
+@router.post("/api/actions/items/{item_id:path}/enrich")
+def actions_item_enrich(item_id: str, force: bool = False) -> dict:
+    from aiforge_core.actions import enrich
+    if store.get(item_id) is None:
+        raise HTTPException(404, "no such item")
+    if not enrich.model_configured():
+        raise HTTPException(409, "no AI model configured (Settings → Models)")
+    it = enrich.enrich_item(item_id, force=force)
+    if it is None:
+        raise HTTPException(404, "no such item")
+    return it
+
+
+@router.post("/api/actions/items/{item_id:path}/draft")
+def actions_item_draft(item_id: str, body: _DraftBody) -> dict:
+    from aiforge_core.actions import enrich
+    it = store.get(item_id)
+    if it is None:
+        raise HTTPException(404, "no such item")
+    if body.tone not in enrich.TONES:
+        raise HTTPException(400, f"tone must be one of {', '.join(enrich.TONES)}")
+    if not enrich.model_configured():
+        raise HTTPException(409, "no AI model configured (Settings → Models)")
+    try:
+        text = enrich.draft(it, tone=body.tone, instructions=body.instructions or "")
+    except Exception as exc:  # noqa: BLE001 — model down / empty: say so
+        raise HTTPException(502, f"draft failed: {exc}") from exc
+    return {"draft": text}
+
+
+@router.post("/api/actions/items/{item_id:path}/reply")
+def actions_item_reply(item_id: str, body: _ReplyBody) -> dict:
+    from aiforge_core.actions import reply
+    if not body.confirm:
+        return {"ok": False, "error": "confirm_required",
+                "hint": "send {\"confirm\": true} to post this reply"}
+    if store.get(item_id) is None:
+        raise HTTPException(404, "no such item")
+    return reply.send(item_id, body.text)
 
 
 @router.post("/api/actions/mark-seen")

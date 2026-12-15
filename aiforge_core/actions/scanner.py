@@ -104,14 +104,26 @@ def _run(names: list[str], *, full: bool) -> dict:
         _LOCK.release()
 
 
+def _after_pass(res: dict) -> dict:
+    """AI enrichment of new/changed items, in the background (actions/enrich):
+    never blocks or fails the scan."""
+    if not res.get("busy"):
+        try:
+            from aiforge_core.actions import enrich
+            enrich.kick()
+        except Exception as exc:  # noqa: BLE001
+            log.info("actions enrich kick failed: %s", exc)
+    return res
+
+
 def scan_all() -> dict:
-    return _run(registry.names(), full=True)
+    return _after_pass(_run(registry.names(), full=True))
 
 
 def scan_one(name: str) -> dict:
     if name not in registry:
         raise KeyError(f"unknown actions source {name!r}")
-    return _run([name], full=False)
+    return _after_pass(_run([name], full=False))
 
 
 def busy() -> bool:

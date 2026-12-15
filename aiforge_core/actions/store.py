@@ -51,6 +51,11 @@ CREATE TABLE IF NOT EXISTS items (
   snippet TEXT NOT NULL DEFAULT '',
   detail TEXT NOT NULL DEFAULT '{}',
   ai_summary TEXT,
+  ai TEXT,
+  ai_hash TEXT,
+  ai_error TEXT,
+  ai_error_hash TEXT,
+  ai_at REAL,
   state TEXT NOT NULL DEFAULT 'new',
   prev_state TEXT,
   snoozed_until REAL,
@@ -71,6 +76,14 @@ CREATE TABLE IF NOT EXISTS sources (
 );
 """
 
+# Columns added after the first release: an existing actions.db gets them
+# with ALTER TABLE on first open (SQLite has no ADD COLUMN IF NOT EXISTS).
+_ADDED_COLUMNS = (("ai", "TEXT"), ("ai_hash", "TEXT"), ("ai_error", "TEXT"),
+                  ("ai_error_hash", "TEXT"), ("ai_at", "REAL"))
+
+# detail keys the APP writes (not the source): a rescan keeps them.
+_KEEP_DETAIL = ("replied",)
+
 _CONTENT = ("source", "kind", "section", "title", "url", "author", "container",
             "occurred_at", "needs_reply", "waiting_since", "snippet", "detail")
 
@@ -90,6 +103,14 @@ def _connect() -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     if path not in _SCHEMA_DONE:
         con.executescript(_DDL)
+        have = {r[1] for r in con.execute("PRAGMA table_info(items)").fetchall()}
+        for col, typ in _ADDED_COLUMNS:
+            if col not in have:
+                try:
+                    con.execute(f"ALTER TABLE items ADD COLUMN {col} {typ}")
+                except sqlite3.OperationalError:     # a racing opener added it
+                    pass
+        con.commit()
         _SCHEMA_DONE.add(path)
     return con
 
@@ -127,6 +148,10 @@ def _to_item(row: sqlite3.Row, now: float) -> dict:
     d["waiting_s"] = (max(0.0, now - float(ws))
                       if d["needs_reply"] and ws is not None else None)
     d.pop("prev_state", None)
+    d["ai"] = _unj(d.get("ai"), {}) or None
+    d["ai_error"] = d.get("ai_error") or None
+    for k in ("ai_hash", "ai_error_hash", "ai_at"):
+        d.pop(k, None)
     return d
 
 
@@ -155,7 +180,7 @@ def upsert(items: "list[ActionItem | dict]", *, now: "float | None" = None) -> d
                                       if it.needs_reply and it.waiting_since is not None
                                       else None),
                     "snippet": it.snippet or "", "detail": _j(it.detail)}
-                cur = con.execute("SELECT occurred_at, state, ai_summary "
+                cur = con.execute("SELECT occurred_at, state, ai_summary, detail "
                                   "FROM items WHERE id=?", (it.id,)).fetchone()
                 if cur is None:
                     cols = ("id",) + _CONTENT + ("ai_summary", "state",
@@ -167,6 +192,11 @@ def upsert(items: "list[ActionItem | dict]", *, now: "float | None" = None) -> d
                          "new", now, now))
                     out["inserted"] += 1
                     continue
+                old_detail = _unj(cur["detail"], {})
+                kept = {k: old_detail[k] for k in _KEEP_DETAIL
+                        if k in old_detail and k not in (it.detail or {})}
+                if kept:
+                    vals["detail"] = _j({**(it.detail or {}), **kept})
                 sets = {**vals, "updated_at": now}
                 # A source may not have a summary on every pass; keep the old.
                 if it.ai_summary:
@@ -380,6 +410,118 @@ def prune(days: float = 30, *, now: "float | None" = None) -> int:
             con.close()
 
 
+# ── AI enrichment (actions/enrich.py) ───────────────────────────────────
+def ai_meta(item_id: str) -> "dict | None":
+    """``{ai_hash, ai_error_hash, ai_at}`` (hidden from the item dict)."""
+    con = _connect()
+    try:
+        r = con.execute("SELECT ai_hash, ai_error_hash, ai_at FROM items "
+                        "WHERE id=?", (item_id,)).fetchone()
+    finally:
+        con.close()
+    return dict(r) if r else None
+
+
+def set_ai(item_id: str, ai: dict, content_hash: str, *,
+           now: "float | None" = None) -> bool:
+    """Store a successful enrichment; ``ai_summary`` mirrors its summary."""
+    now = time.time() if now is None else now
+    with _LOCK:
+        con = _connect()
+        try:
+            cur = con.execute(
+                "UPDATE items SET ai=?, ai_hash=?, ai_error=NULL, "
+                "ai_error_hash=NULL, ai_at=?, ai_summary=? WHERE id=?",
+                (_j(ai), content_hash, now, (ai or {}).get("summary") or None,
+                 item_id))
+            con.commit()
+            return bool(cur.rowcount)
+        finally:
+            con.close()
+
+
+def set_ai_error(item_id: str, error: str, content_hash: str, *,
+                 now: "float | None" = None) -> None:
+    """Record a failed enrichment ON the item (the old ``ai`` stays)."""
+    now = time.time() if now is None else now
+    with _LOCK:
+        con = _connect()
+        try:
+            con.execute("UPDATE items SET ai_error=?, ai_error_hash=?, ai_at=? "
+                        "WHERE id=?", (str(error)[:500], content_hash, now, item_id))
+            con.commit()
+        finally:
+            con.close()
+
+
+def ai_candidates(limit: int = 200) -> list[dict]:
+    """Open items worth enriching: waiting on the user, important mail, or
+    assigned — newest first. The caller skips unchanged content."""
+    now = time.time()
+    where, args = _where(now=now)
+    con = _connect()
+    try:
+        rows = con.execute(
+            f"SELECT * FROM items{where} AND (needs_reply=1 OR kind IN "
+            "('important', 'assigned')) ORDER BY occurred_at DESC LIMIT ?",
+            (*args, max(1, int(limit)))).fetchall()
+    finally:
+        con.close()
+    out = []
+    for r in rows:
+        d = _to_item(r, now)
+        d["_ai_hash"], d["_ai_error_hash"], d["_ai_at"] = (
+            r["ai_hash"], r["ai_error_hash"], r["ai_at"])
+        out.append(d)
+    return out
+
+
+def related(*, keys=(), urls=(), exclude: str = "", limit: int = 8) -> list[dict]:
+    """Stored items for Jira keys (``detail.issue_key`` / id prefix) or exact
+    URLs — ``{id, source, title, url}``, one per key/url."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    con = _connect()
+    try:
+        for k in keys:
+            r = con.execute(
+                "SELECT id, source, title, url FROM items WHERE id!=? AND "
+                "(id LIKE ? OR id LIKE ?) ORDER BY occurred_at DESC LIMIT 1",
+                (exclude, f"jira:{k}:%", f"jira:{k}#%")).fetchone()
+            if r and r["url"] and r["url"] not in seen:
+                seen.add(r["url"])
+                out.append({**dict(r), "key": k})
+        for u in urls:
+            r = con.execute(
+                "SELECT id, source, title, url FROM items WHERE id!=? AND url=? "
+                "ORDER BY occurred_at DESC LIMIT 1", (exclude, u)).fetchone()
+            if r and r["url"] not in seen:
+                seen.add(r["url"])
+                out.append(dict(r))
+            if len(out) >= limit:
+                break
+    finally:
+        con.close()
+    return out[:limit]
+
+
+def patch_detail(item_id: str, updates: dict) -> "dict | None":
+    """Merge ``updates`` into the item's ``detail`` (app-written keys)."""
+    with _LOCK:
+        con = _connect()
+        try:
+            r = con.execute("SELECT detail FROM items WHERE id=?",
+                            (item_id,)).fetchone()
+            if r is None:
+                return None
+            d = {**_unj(r["detail"], {}), **(updates or {})}
+            con.execute("UPDATE items SET detail=? WHERE id=?", (_j(d), item_id))
+            con.commit()
+        finally:
+            con.close()
+    return get(item_id)
+
+
 # ── per-source bookkeeping ───────────────────────────────────────────────
 def source_meta(name: str) -> dict:
     con = _connect()
@@ -422,4 +564,5 @@ def patch_source(name: str, **fields) -> None:
 
 
 __all__ = ["upsert", "get", "list_items", "counts", "set_state", "mark_seen",
-           "prune", "source_meta", "patch_source"]
+           "prune", "source_meta", "patch_source", "ai_meta", "set_ai",
+           "set_ai_error", "ai_candidates", "related", "patch_detail"]

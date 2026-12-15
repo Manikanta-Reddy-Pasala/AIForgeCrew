@@ -10,7 +10,7 @@ source, so the Jira panel saving its projects does not wipe the mail folders)::
      "only_involving_me": true,
      "lookback_days": 7,             # first scan of a source reaches this far
      "retention_days": 30,           # prune events older than this
-     "ai_summary": true, "flag_important_mail": true,
+     "ai_summary": true, "ai_enrich": true, "flag_important_mail": true,
      "notify_waiting_h": 24, "skip_bots": true,
      "sources": {"jira": {"enabled": true, "projects": ["AF", "OPS"]},
                  "confluence": {"enabled": true, "spaces": []},
@@ -45,13 +45,14 @@ DEFAULTS: dict = {
     "lookback_days": 7,
     "retention_days": 30,
     "ai_summary": True,
+    "ai_enrich": True,              # AI summary / ask / draft per item (enrich.py)
     "flag_important_mail": True,
     "notify_waiting_h": 24,
     "skip_bots": True,
     "sources": {},
 }
 
-_BOOLS = ("only_involving_me", "ai_summary", "flag_important_mail", "skip_bots")
+_BOOLS = ("only_involving_me", "ai_summary", "ai_enrich", "flag_important_mail", "skip_bots")
 _NUMS = {"lookback_days": (1, 90), "retention_days": (1, 365),
          "notify_waiting_h": (0, 24 * 30)}
 
