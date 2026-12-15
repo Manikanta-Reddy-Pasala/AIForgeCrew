@@ -30,10 +30,64 @@ def _tls_patch(patch: dict, body) -> dict:
     return patch
 
 
+# The path each card's Test connection calls (relative to its Base URL).
+_TEST_PATH = {"jira": "/rest/api/2/myself", "confluence": "/rest/api/space",
+              "gitlab": "/api/v4/user", "sonar": "/api/authentication/validate",
+              "blackduck": "/api/tokens/authenticate"}
+
+
+def _proxy_for(url: str) -> str:
+    """The HTTP(S) proxy urllib will route ``url`` through, or ""."""
+    import urllib.parse
+    import urllib.request
+    try:
+        host = urllib.parse.urlsplit(url).hostname or ""
+        proxies = urllib.request.getproxies()
+        scheme = urllib.parse.urlsplit(url).scheme or "https"
+        px = proxies.get(scheme) or ""
+        if px and host and not urllib.request.proxy_bypass(host):
+            return px
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def _explain_404(result: dict, scope: str) -> dict:
+    """``http 404`` from a Test connection is never a bad token (that is 401 /
+    403): the request reached something that does not serve that path. Say
+    which URL was tried and what usually causes it."""
+    base = str(result.get("base_url") or "")
+    if not base:
+        try:
+            from aiforge_core.config import integrations
+            base = str((integrations.get(scope) or {}).get("base_url") or "")
+        except Exception:  # noqa: BLE001
+            base = ""
+    url = base.rstrip("/") + _TEST_PATH.get(scope, "")
+    result["url"] = url
+    px = _proxy_for(url)
+    causes = []
+    if px:
+        causes.append(f"the request goes through the proxy {px} (HTTPS_PROXY in "
+                      "AIForge's environment) — add this host to NO_PROXY if it "
+                      "is internal")
+    causes.append("the Base URL path is wrong (a missing context path such as "
+                  "/jira or /confluence, or an extra one such as /wiki on Server)")
+    causes.append("a VPN / SSO gateway in front of the server answers instead of it")
+    result["hint"] = (f"The server answered 404 Not Found for {url} — that is "
+                      "not a token problem (a bad token gives 401/403). Likely: "
+                      + "; ".join(causes) + ". Open that URL in a browser on this "
+                      "machine to check.")
+    return result
+
+
 def _friendly(result: dict, scope: str) -> dict:
-    """A certificate failure in a Test-connection result says how to fix it."""
+    """A certificate failure in a Test-connection result says how to fix it;
+    a 404 says which URL was tried and why that is not the token."""
     if not isinstance(result, dict):
         return result
+    if str(result.get("error") or "").startswith("http 404"):
+        _explain_404(result, scope)
     from aiforge_core.net import tls
     for key in ("error", "detail"):
         if isinstance(result.get(key), str):
