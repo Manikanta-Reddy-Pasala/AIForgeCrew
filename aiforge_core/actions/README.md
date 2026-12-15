@@ -295,3 +295,66 @@ Jira / Confluence writes run inside `egress.system_write` (the user confirmed
 the text); the host must still be a configured writable integration host.
 Email keeps its own `email` egress class rule — if the install refuses
 unattended mail, that refusal comes back as `error` / `hint`.
+
+## AI enrichment + reply (`enrich.py`, `reply.py`)
+
+Per item, an AI read of the thread: summary, what is asked of you, priority,
+the decision + options, suggested actions, a draft reply and related items —
+so the page can be acted on without opening Jira / Confluence / mail.
+
+```
+scan pass ends ─► enrich.kick() (background thread, one at a time, never blocks the scan)
+                    └ enrich_pending: open items with needs_reply OR kind important/assigned,
+                      newest first, content hash changed since last enrich,
+                      max AIFORGE_ACTIONS_ENRICH_MAX (default 20) model calls per pass;
+                      a failure → item.ai_error (same content retried after 1 h)
+```
+
+- Off when setting `ai_enrich` is false or no model is configured. Model =
+  role `summarizer` (else the `chat` / `doer` row; `AIFORGE_ACTIONS_ENRICH_ROLE`
+  overrides) through `llm.client.complete` (same routing / failover).
+- The model's JSON is clamped to the shape below; `context` is built by code
+  from Jira keys / URLs found in the item text, matched against stored items
+  (an unmatched key gets no link; the model cannot add URLs).
+- Store columns `ai`, `ai_hash`, `ai_error`, `ai_error_hash`, `ai_at` are added
+  to an existing `actions.db` on first open. `ai_summary` mirrors `ai.summary`.
+
+Every item now carries `"ai"` (null until enriched) and `"ai_error"` (null or text):
+
+```json
+"ai": {"summary": "2-4 sentences", "ask": "one line | null", "reply_expected": true,
+       "due": "Thursday | null", "priority": "high|medium|low", "why": "one line",
+       "key_points": ["≤5"], "decision_needed": "… | null",
+       "options": [{"label": "…", "detail": "…"}],          // ≤4, only with a decision
+       "suggested_actions": [{"label": "Reply", "kind": "reply|open|create_task|approve|assign|snooze|done"}],
+       "draft_reply": "… | null", "context": [{"title": "…", "url": "…", "source": "jira"}],
+       "enriched_at": 1765800400.0}
+```
+
+### `POST /api/actions/items/{id}/enrich[?force=1]`
+Synchronous; returns the full item. Unchanged content with an existing `ai`
+is returned as-is unless `force`. A model failure → 200 with `ai_error` set.
+404 unknown id; 409 no model configured.
+
+### `POST /api/actions/items/{id}/draft`
+Body `{"tone": "default"|"shorter"|"formal", "instructions"?: "…"}` →
+`{"draft": "plain text, no sign-off/name"}`. 400 bad tone, 409 no model,
+502 model failed.
+
+### `POST /api/actions/items/{id}/reply`
+Body `{"text": "…", "confirm": true}`. Without `confirm: true` →
+`{"ok": false, "error": "confirm_required"}` and nothing is sent.
+→ `{"ok": true, "url": "…|null", "item": {…}}` (item marked `done`,
+`detail.replied = {at, url}`, kept across rescans) or
+`{"ok": false, "error", "hint"?}` (item unchanged).
+
+| source | posts | needs in `detail` |
+|---|---|---|
+| jira | comment on the issue (`jira_comment`) | `issue_key` (else from the id) |
+| confluence | reply under `comment_id` for `page_comment` / `mention`, else a page comment | `page_id`, `comment_id` |
+| email | `email_send` in the thread (`in_reply_to` / `references`); plain send with `Re: subject` when the installed `email_send` has no thread args | `reply {to, subject, in_reply_to, references}` (else `from`, `message_id`) |
+
+Jira / Confluence writes run inside `egress.system_write` (the user confirmed
+the text); the host must still be a configured writable integration host.
+Email keeps its own `email` egress class rule — if the install refuses
+unattended mail, that refusal comes back as `error` / `hint`.
