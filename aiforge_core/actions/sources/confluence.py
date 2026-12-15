@@ -315,6 +315,13 @@ class ConfluenceClient:
         r = self._ok(self._cf.activity.current_user(), "user/current")
         return r.get("data") if isinstance(r.get("data"), dict) else {}
 
+    def conf_user(self) -> str:
+        """The ``User`` field of the Confluence integration, if any."""
+        try:
+            return str(self._cf._conf().get("user") or "").strip()
+        except Exception:  # noqa: BLE001
+            return ""
+
     def search(self, cql: str, expand: str = "") -> list[dict]:
         return self._ok(self._cf.activity.cql(cql, expand=expand), "search")["results"]
 
@@ -362,7 +369,12 @@ class ConfluenceActionsSource(Source):
     def identity(self) -> dict:
         d = self.client.current_user()
         if str(d.get("type") or "").lower() == "anonymous":
-            return {"ok": False, "ids": [], "names": [], "emails": [], "display": ""}
+            # The connection test lists spaces, which an anonymous visitor may
+            # also do — so "Connected" can be green while the token is ignored.
+            raise RuntimeError(
+                "Confluence answered as an anonymous visitor: the token was not "
+                "accepted (check the token, and leave User empty for a "
+                "Personal Access Token)")
         ids = _uids(d)
         names = [str(d[k]) for k in ("displayName", "publicName", "username") if d.get(k)]
         return {"ok": bool(ids), "ids": ids, "names": list(dict.fromkeys(names)),
@@ -370,6 +382,15 @@ class ConfluenceActionsSource(Source):
                 "display": _name(d),
                 "account_id": str(d.get("accountId") or d.get("userKey")
                                   or d.get("username") or "")}
+
+    def fallback_identity(self) -> dict:
+        """The integration's own ``User`` field when the lookup fails."""
+        u = self.client.conf_user() if hasattr(self.client, "conf_user") else ""
+        if not u:
+            return {}
+        return {"ids": [u], "names": [] if "@" in u else [u],
+                "emails": [u] if "@" in u else [], "display": u,
+                "account_id": u}
 
     # ── CQL ──────────────────────────────────────────────────────────────
     def _spaces(self) -> list[str]:

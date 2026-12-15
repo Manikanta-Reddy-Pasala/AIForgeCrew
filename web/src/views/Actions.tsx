@@ -28,7 +28,15 @@ function useDebounced<T>(v: T, ms: number): T {
 type Group = { key: string; title: string; items: ActionItem[]; source?: string; section?: string; urgent?: boolean; hint?: string };
 
 function SourceChips({ status }: Readonly<{ status?: ActionStatus }>) {
+  const problems = KNOWN_SOURCES.flatMap(name => {
+    const st = status?.sources?.[name];
+    if (!st || !st.configured || !st.enabled) return [];
+    if (st.last_error) return [{ name, err: true, text: st.last_error }];
+    if (st.identity_warning) return [{ name, err: false, text: st.identity_warning }];
+    return [];
+  });
   return (
+    <>
     <div className="act-sources">
       {KNOWN_SOURCES.map(name => {
         const st = status?.sources?.[name];
@@ -42,19 +50,32 @@ function SourceChips({ status }: Readonly<{ status?: ActionStatus }>) {
           );
         }
         const err = !!st.last_error;
+        const warn = !err && !!st.identity_warning;
         const disabled = !st.enabled;
-        const state = disabled ? 'paused' : err ? 'error' : st.connected ? '✓ connected' : 'not scanned yet';
+        const state = disabled ? 'paused' : err ? 'error' : st.connected ? (warn ? '✓ connected · check who am I' : '✓ connected') : 'not scanned yet';
+        const tip = err ? `Last scan failed: ${st.last_error}`
+          : warn ? st.identity_warning
+          : st.last_ok_at ? `Last ok ${ago(st.last_ok_at)}` : '';
         return (
-          <span key={name} className={`act-src-chip${err ? ' err' : ''}${disabled ? ' off' : ''}`}
-                title={err ? `Last scan failed: ${st.last_error}` : st.last_ok_at ? `Last ok ${ago(st.last_ok_at)}` : ''}>
+          <span key={name} className={`act-src-chip${err ? ' err' : ''}${disabled ? ' off' : ''}`} title={tip}>
             <SrcIcon source={name} />{m.label}
             {st.scope && <span className="muted xs">{st.scope}</span>}
-            <span className={`st${err ? ' err' : !st.connected || disabled ? ' idle' : ''}`}>{state}</span>
+            <span className={`st${err ? ' err' : !st.connected || disabled || warn ? ' idle' : ''}`}>{state}</span>
             {err && <Link to={SETTINGS_LINK} className="xs">Fix →</Link>}
           </span>
         );
       })}
     </div>
+    {problems.length > 0 && (
+      <div className="act-src-problems">
+        {problems.map(p => (
+          <div key={p.name} className={`act-src-problem${p.err ? ' err' : ''}`}>
+            <b>{srcMeta(p.name).label}:</b> {p.err ? 'last scan failed — ' : ''}{p.text}
+          </div>
+        ))}
+      </div>
+    )}
+    </>
   );
 }
 

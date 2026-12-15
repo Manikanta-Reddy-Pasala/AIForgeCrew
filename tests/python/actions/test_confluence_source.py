@@ -135,8 +135,9 @@ def test_identity_cloud_and_server():
     s2 = src(FakeConf(me=ME_SERVER))
     assert {"8a7f-me", "mani.k"} <= set(s2.me["ids"])
     assert s2.me["account_id"] == "8a7f-me"
-    anon = src(FakeConf(me={"type": "anonymous"}))
-    assert anon.me["ok"] is False
+    # An anonymous answer means the token was ignored: say so, never "ok".
+    with pytest.raises(RuntimeError, match="anonymous visitor"):
+        src(FakeConf(me={"type": "anonymous"}))
 
 
 # ── pages ────────────────────────────────────────────────────────────────

@@ -232,3 +232,9 @@
 .act-linkbtn { background: transparent; border: none; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; font: inherit; }
 .act-linkbtn:hover:not(:disabled) { background: transparent; }
 .act-ms-names { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; font-size: var(--fs-sm); }
+
+/* per-source scan problems, readable without hovering */
+.act-src-problems { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 2px; }
+.act-src-problem { font-size: var(--fs-xs); color: var(--warn, #b7791f); }
+.act-src-problem.err { color: var(--danger, #c53030); }
+.act-hint.warn { color: var(--warn, #b7791f); }

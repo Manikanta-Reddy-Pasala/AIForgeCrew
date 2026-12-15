@@ -143,12 +143,15 @@ def test_scan_one_and_unknown(fake):
         scanner.scan_one("nope")
 
 
-def test_identity_failure_is_a_source_error(fake):
+def test_identity_lookup_failure_still_scans_and_warns(fake):
+    # A connected source whose "who am I" endpoint fails must still load
+    # items (the server-side queries use currentUser()); the reason shows.
     fake.identity = lambda self: {"ok": False}
     r = scanner.scan_all()
-    res = by_src(r)["fake"]
-    assert not res["ok"] and "identity" in res["error"]
-    assert fake.calls == []
+    assert by_src(r)["fake"]["ok"] and len(fake.calls) == 1
+    f = scanner.status()["sources"]["fake"]
+    assert f["connected"] and f["last_error"] == ""
+    assert "without a user id" in f["identity_warning"]
 
 
 def test_status_shape(fake):

@@ -118,6 +118,8 @@ export interface ActionSourceStatus {
   last_ok_at?: number | null;
   last_error?: string;
   last_count?: number;
+  /** Account lookup failed; scanning goes on with a fallback identity. */
+  identity_warning?: string;
   identity?: { display?: string; ids?: string[]; emails?: string[] } | null;
 }
 
@@ -140,6 +142,8 @@ export interface ActionSettings {
   notify_waiting_h?: number;
   skip_bots?: boolean;
   ai_enrich?: boolean;
+  /** Extra names / e-mails that mean "me" (used when a lookup fails). */
+  my_handles?: string[];
   sources: Record<string, Record<string, unknown> & { enabled?: boolean }>;
   mail_sort?: MailSortSettings;
   effective_interval_s?: number;

@@ -12,6 +12,7 @@ source, so the Jira panel saving its projects does not wipe the mail folders)::
      "retention_days": 30,           # prune events older than this
      "ai_summary": true, "ai_enrich": true, "flag_important_mail": true,
      "notify_waiting_h": 24, "skip_bots": true,
+     "my_handles": ["Mani P", "mani@corp.com"],   # also "me" (identity fallback)
      "sources": {"jira": {"enabled": true, "projects": ["AF", "OPS"]},
                  "confluence": {"enabled": true, "spaces": []},
                  "email": {"enabled": true, "folders": ["INBOX"]}},
@@ -54,6 +55,7 @@ DEFAULTS: dict = {
     "flag_important_mail": True,
     "notify_waiting_h": 24,
     "skip_bots": True,
+    "my_handles": [],               # extra names / e-mails that mean "me"
     "sources": {},
     "mail_sort": {},                # actions/mail_sort.py DEFAULTS (normalised there)
 }
@@ -128,6 +130,8 @@ def _normalise(cfg: dict) -> dict:
                 out[k] = int(out[k])
     if "interval_s" in cfg:
         out["interval_s"] = _clamp_interval(cfg["interval_s"])
+    if "my_handles" in cfg:
+        out["my_handles"] = _clean_list(cfg["my_handles"])[:20]
     srcs = _source_defaults()
     stored = cfg.get("sources") if isinstance(cfg.get("sources"), dict) else {}
     for name, val in stored.items():

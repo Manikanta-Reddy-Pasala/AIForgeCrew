@@ -80,6 +80,9 @@ CREATE TABLE IF NOT EXISTS sources (
 # with ALTER TABLE on first open (SQLite has no ADD COLUMN IF NOT EXISTS).
 _ADDED_COLUMNS = (("ai", "TEXT"), ("ai_hash", "TEXT"), ("ai_error", "TEXT"),
                   ("ai_error_hash", "TEXT"), ("ai_at", "REAL"))
+# Same for the ``sources`` bookkeeping table (identity diagnostics).
+_ADDED_SOURCE_COLUMNS = (("identity_via", "TEXT"), ("identity_error", "TEXT"),
+                         ("identity_warning", "TEXT"))
 
 # detail keys the APP writes (not the source): a rescan keeps them.
 _KEEP_DETAIL = ("replied",)
@@ -103,13 +106,16 @@ def _connect() -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     if path not in _SCHEMA_DONE:
         con.executescript(_DDL)
-        have = {r[1] for r in con.execute("PRAGMA table_info(items)").fetchall()}
-        for col, typ in _ADDED_COLUMNS:
-            if col not in have:
-                try:
-                    con.execute(f"ALTER TABLE items ADD COLUMN {col} {typ}")
-                except sqlite3.OperationalError:     # a racing opener added it
-                    pass
+        for table, cols in (("items", _ADDED_COLUMNS),
+                            ("sources", _ADDED_SOURCE_COLUMNS)):
+            have = {r[1] for r in
+                    con.execute(f"PRAGMA table_info({table})").fetchall()}
+            for col, typ in cols:
+                if col not in have:
+                    try:
+                        con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+                    except sqlite3.OperationalError:  # a racing opener added it
+                        pass
         con.commit()
         _SCHEMA_DONE.add(path)
     return con
@@ -545,7 +551,8 @@ def source_meta(name: str) -> dict:
 def patch_source(name: str, **fields) -> None:
     """Update bookkeeping columns (``cursor`` / ``identity`` are JSON-encoded)."""
     allowed = {"cursor", "last_scan_at", "last_ok_at", "last_error",
-               "last_count", "identity", "identity_at"}
+               "last_count", "identity", "identity_at", "identity_via",
+               "identity_error", "identity_warning"}
     bad = set(fields) - allowed
     if bad:
         raise ValueError(f"unknown source fields {sorted(bad)}")

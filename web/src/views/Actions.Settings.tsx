@@ -80,6 +80,7 @@ export function SettingsDrawer({ open, onClose, status, onSaved }: Props) {
         interval_s: s.interval_s, only_involving_me: s.only_involving_me,
         ai_summary: s.ai_summary, flag_important_mail: s.flag_important_mail,
         notify_waiting_h: s.notify_waiting_h, skip_bots: s.skip_bots, sources: s.sources,
+        my_handles: s.my_handles || [],
       };
       if (s.ai_enrich !== undefined) body.ai_enrich = s.ai_enrich;
       if (s.mail_sort) body.mail_sort = { folder_names: s.mail_sort.folder_names, auto_sort_mail: s.mail_sort.auto_sort_mail };
@@ -184,19 +185,29 @@ export function SettingsDrawer({ open, onClose, status, onSaved }: Props) {
                 <Switch on={!!s.skip_bots} label="Skip bots" onChange={v => set('skip_bots', v)} /></div>
             </div>
 
-            {status && Object.values(status.sources).some(x => x.identity?.display || x.identity?.emails?.length) && (
-              <div className="act-field">
-                <label className="act-label">Who am I</label>
+            <div className="act-field">
+              <label className="act-label">Who am I</label>
+              {status && (
                 <div className="row tight">
-                  {Object.entries(status.sources).map(([k, x]) => x.identity && (
-                    <span className="chip act-chip" key={k}>
-                      {srcMeta(k).label}: {x.identity.display || x.identity.emails?.[0] || x.identity.ids?.[0]}
+                  {Object.entries(status.sources).filter(([, x]) => x.configured).map(([k, x]) => (
+                    <span className={`chip act-chip${x.identity_warning || !x.identity ? ' warn' : ''}`} key={k}
+                          title={x.identity_warning || ''}>
+                      {srcMeta(k).label}: {x.identity
+                        ? (x.identity.display || x.identity.emails?.[0] || x.identity.ids?.[0])
+                        : 'not found yet'}
+                      {x.identity_warning ? ' ⚠' : ''}
                     </span>
                   ))}
                 </div>
-                <div className="act-hint">Read from each connection; used to find mentions and replies.</div>
-              </div>
-            )}
+              )}
+              <ChipsInput values={s.my_handles || []} onChange={v => set('my_handles', v)}
+                          placeholder="add your name, username or e-mail" />
+              <div className="act-hint">Read from each connection and used to find mentions of you and replies you owe.
+                When a server will not say who you are, these names are used instead.</div>
+              {status && Object.entries(status.sources).filter(([, x]) => x.identity_warning).map(([k, x]) => (
+                <div className="act-hint warn" key={k}>⚠ {srcMeta(k).label}: {x.identity_warning}</div>
+              ))}
+            </div>
           </div>
         )}
         <div className="act-dr-foot">

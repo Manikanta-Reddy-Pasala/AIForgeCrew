@@ -56,6 +56,11 @@ def _ts(raw) -> "float | None":
     return dt.timestamp() if dt else None
 
 
+def _auth_refused(exc) -> bool:
+    t = str(exc).lower()
+    return t.startswith(("http 401", "http 403")) or "unauthor" in t
+
+
 def _d(v) -> dict:
     return v if isinstance(v, dict) else {}
 
@@ -98,7 +103,31 @@ class JiraClient:
         return r.get("data") if isinstance(r.get("data"), dict) else {}
 
     def myself(self) -> dict:
-        return self._get("/rest/api/2/myself")
+        """The token's own account. ``/rest/api/2/myself`` first; when that
+        one is refused or missing (some Server/DC proxies block it, Cloud
+        sites that retired v2), try ``/rest/api/3/myself`` and the Server
+        session endpoint before giving up. Raises with the FIRST error — the
+        one that explains the most."""
+        first = None
+        for path in ("/rest/api/2/myself", "/rest/api/3/myself",
+                     "/rest/auth/1/session"):
+            try:
+                d = self._get(path)
+            except RuntimeError as exc:
+                first = first or exc
+                if _auth_refused(exc):
+                    break                  # a bad token fails every path alike
+                continue
+            if d.get("name") or d.get("accountId") or d.get("key"):
+                return d
+        raise first or RuntimeError("jira answered without an account")
+
+    def conf_user(self) -> str:
+        """The ``User`` field of the Jira integration (basic auth), if any."""
+        try:
+            return str(self._src._conf().get("user") or "").strip()
+        except Exception:  # noqa: BLE001
+            return ""
 
     def search(self, jql: str, *, fields: str = _FIELDS,
                expand: str = "changelog") -> list[dict]:
@@ -182,6 +211,16 @@ class JiraActionsSource(Source):
                 "display": str(d.get("displayName") or d.get("name") or ""),
                 "account_id": str(d.get("accountId") or d.get("key")
                                   or d.get("name") or "")}
+
+    def fallback_identity(self) -> dict:
+        """Who the token belongs to when the account lookup fails: the
+        integration's own ``User`` field (username or e-mail)."""
+        u = self.client.conf_user() if hasattr(self.client, "conf_user") else ""
+        if not u:
+            return {}
+        return {"ids": [u], "names": [] if "@" in u else [u],
+                "emails": [u] if "@" in u else [], "display": u,
+                "account_id": u}
 
     # ── query ────────────────────────────────────────────────────────────
     def jql(self, since: float, now: float) -> str:
