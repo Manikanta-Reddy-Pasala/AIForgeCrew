@@ -82,6 +82,7 @@ from ._startup import (  # noqa: F401  # re-exported
     _start_daily_reindex,
     _start_jobs_scheduler,
     _start_triggers,
+    _start_actions,
 )
 from ._ui_serving import (  # noqa: F401  # used here or by tests
     _DIST,
@@ -119,6 +120,7 @@ app = FastAPI(title="AIForge API")
 # Domain route modules split out of this file (see aiforge_core/api/routes/).
 # They only import shared helpers + runtime modules (never api.py), so including
 # them here is import-safe.
+from aiforge_core.api.routes import actions as _r_actions  # noqa: E402
 from aiforge_core.api.routes import admin as _r_admin  # noqa: E402
 from aiforge_core.api.routes import agent_defs as _r_agent_defs  # noqa: E402
 from aiforge_core.api.routes import agents as _r_agents  # noqa: E402
@@ -148,6 +150,7 @@ app.include_router(_r_rules.router)
 app.include_router(_r_mcp.router)
 app.include_router(_r_integrations.router)
 app.include_router(_r_triggers.router)
+app.include_router(_r_actions.router)
 app.include_router(_r_memory.router)
 app.include_router(_r_agents.router)
 app.include_router(_r_agent_defs.router)
@@ -181,6 +184,7 @@ for _startup_step in (
         _run_memory_migrations,
         _start_jobs_scheduler,
         _start_triggers,
+        _start_actions,
         _start_daily_reindex,
 ):
     # app.router: Starlette 1.x dropped app.add_event_handler; this is what

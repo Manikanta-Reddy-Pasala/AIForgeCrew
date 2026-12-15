@@ -1,0 +1,125 @@
+"""Actions inbox routes (behind the API token like every other route).
+
+* ``GET  /api/actions/items``              — list (filters: source, section,
+  kind, since, include_done, q, needs_reply, order, limit, offset)
+* ``GET  /api/actions/counts``             — tab badges
+* ``GET  /api/actions/status``             — per-source connection + schedule
+* ``POST /api/actions/scan``               — scan all, or ``?source=jira``
+  (background by default; ``?wait=true`` returns the pass result)
+* ``POST /api/actions/items/{id}/state``   — ``{"action": "seen"|"done"|
+  "snooze"|"undo", "until": epoch}``
+* ``POST /api/actions/mark-seen``          — ``{"source", "section", "needs_reply"}``
+* ``GET/PUT /api/actions/settings``
+
+Shapes are documented in ``aiforge_core/actions/README.md``.
+"""
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
+
+from aiforge_core.actions import scanner, settings, store
+from aiforge_core.actions.sources import registry
+
+router = APIRouter()
+
+
+class _StateBody(BaseModel):
+    action: str
+    until: float | None = None
+
+
+class _MarkSeen(BaseModel):
+    source: str | None = None
+    section: str | None = None
+    needs_reply: bool | None = None
+
+
+def _check_source(source: "str | None") -> None:
+    if source and source not in registry:
+        raise HTTPException(404, f"unknown actions source {source!r}")
+
+
+@router.get("/api/actions/items")
+def actions_items(source: str | None = None, section: str | None = None,
+                  kind: str | None = None, since: float | None = None,
+                  include_done: bool = False, q: str | None = None,
+                  needs_reply: bool | None = None, order: str | None = None,
+                  limit: int = Query(200, ge=1, le=1000),
+                  offset: int = Query(0, ge=0)) -> dict:
+    if order not in (None, "newest", "oldest"):
+        raise HTTPException(400, "order must be 'newest' or 'oldest'")
+    return store.list_items(source=source or None, section=section or None,
+                            kind=kind or None, since=since,
+                            include_done=include_done, q=(q or "").strip() or None,
+                            needs_reply=needs_reply, order=order, limit=limit,
+                            offset=offset)
+
+
+@router.get("/api/actions/items/{item_id:path}")
+def actions_item(item_id: str) -> dict:
+    it = store.get(item_id)
+    if it is None:
+        raise HTTPException(404, "no such item")
+    return it
+
+
+@router.get("/api/actions/counts")
+def actions_counts() -> dict:
+    return store.counts(tuple(registry.names()))
+
+
+@router.get("/api/actions/status")
+def actions_status() -> dict:
+    return scanner.status()
+
+
+@router.post("/api/actions/scan")
+async def actions_scan(source: str | None = None, wait: bool = False) -> dict:
+    _check_source(source)
+    run = (lambda: scanner.scan_one(source)) if source else scanner.scan_all
+    if wait:
+        return await run_in_threadpool(run)
+    if scanner.busy():
+        return {"ok": False, "busy": True, "error": "a scan is already running"}
+    from aiforge_core.runtime import background
+    started = background.spawn(run, name="actions-scan-now") is not None
+    return {"ok": started, "started": started}
+
+
+@router.post("/api/actions/items/{item_id:path}/state")
+def actions_item_state(item_id: str, body: _StateBody) -> dict:
+    try:
+        it = store.set_state(item_id, body.action, until=body.until)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if it is None:
+        raise HTTPException(404, "no such item")
+    return {"ok": True, "item": it}
+
+
+@router.post("/api/actions/mark-seen")
+def actions_mark_seen(body: _MarkSeen) -> dict:
+    _check_source(body.source)
+    n = store.mark_seen(source=body.source, section=body.section,
+                        needs_reply=body.needs_reply)
+    return {"ok": True, "updated": n}
+
+
+@router.get("/api/actions/settings")
+def actions_settings_get() -> dict:
+    return {**settings.get(), "effective_interval_s": settings.interval_s(),
+            "interval_env_managed": settings.interval_env_managed()}
+
+
+@router.put("/api/actions/settings")
+def actions_settings_put(body: dict) -> dict:
+    try:
+        settings.put(body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return actions_settings_get()
+
+
+__all__ = ["router"]

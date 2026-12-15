@@ -350,6 +350,19 @@ def _start_triggers() -> None:
         logging.getLogger("aiforge").warning("triggers not started: %s", exc)
 
 
+def _start_actions() -> None:
+    """Actions inbox (aiforge_core/actions): scan the configured Jira /
+    Confluence / Email on the Settings interval (default 15 min). Registered
+    always — the tick itself skips when the interval is 0
+    (AIFORGE_ACTIONS_SCAN_S=0) and never touches a source that is not
+    configured."""
+    try:
+        from aiforge_core.actions import scanner
+        scanner.register_periodic()
+    except Exception as exc:  # noqa: BLE001 — never block boot on this
+        logging.getLogger("aiforge").warning("actions scan not started: %s", exc)
+
+
 def _start_daily_reindex() -> None:
     """Once a day, re-index EVERY registered repo/docs source so semantic
     recall + the graphify graph stay current with the code (the RepoMap is
