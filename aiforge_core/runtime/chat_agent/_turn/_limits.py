@@ -163,7 +163,13 @@ def _may_extend(st, n):
 def _cap_stop_reason(st):
     """The user-facing reason string when the step cap stops a run, naming the
     knob that actually applied (Quick max_steps / unattended cap / safety cap)."""
-    if st.caller_cap is not None:
+    if st.caller_cap is not None and getattr(st, "plan_mode", False):
+        # The plan route caps plan turns (AIFORGE_CHAT_PLAN_STEPS); calling
+        # it "Quick mode" sent the user to a toggle that was already off.
+        _why = (f"(stopped: used up Plan mode's {st.safety}-step "
+                "budget — send it again in Simple mode to do the work, or "
+                "raise AIFORGE_CHAT_PLAN_STEPS)")
+    elif st.caller_cap is not None:
         _why = (f"(stopped: used up Quick mode's {st.safety}-step "
                 "budget — send it again with Quick off, or raise "
                 "AIFORGE_CHAT_QUICK_STEPS)")

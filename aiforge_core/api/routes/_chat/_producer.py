@@ -451,7 +451,7 @@ def _single_agent_route(pc, _rd, _pp, rctx, cwd, _doc_task, _is_build_task,
             _recall_prefetch.start(_enriched_history, cwd, pc.session_id)
         except Exception:  # noqa: BLE001 — recall still runs in the bundle
             pass
-    if pc.agent_mode == "plan":
+    if pc.agent_mode == "plan" and not _is_side_task(pc.session_id):
         if getattr(pc.body, "mode", "plan") != "plan":
             from aiforge_core.runtime import plan_request
             yield {"type": "thought", "role": "system",
@@ -479,6 +479,11 @@ def _single_agent_route(pc, _rd, _pp, rctx, cwd, _doc_task, _is_build_task,
     else:
         _simple_sha, _skip_worktree = _commit_simple_baseline(cwd)
     _single_mode = "analyze" if _doc_task and pc.agent_mode != "plan" else pc.agent_mode
+    if pc.agent_mode == "plan":
+        # A read-only side task: it reads and answers. Not the plan route —
+        # no plan to approve, and not its 8-step cap (a research side task
+        # stopped there with "used up Quick mode's 8-step budget").
+        _single_mode = "analyze"
     from aiforge_core.runtime import chat_private
     if chat_private.is_temporary(pc.session_id) and pc.agent_mode != "plan":
         # A temporary chat only reads: nothing it can call writes.
@@ -729,6 +734,15 @@ def _prepare_turn(pc, _chat_approve, _psub) -> None:
     else:
         _eff_mode = "simple"
     _chat_approve.set_mode(pc.session_id, _eff_mode)
+
+
+def _is_side_task(session_id) -> bool:
+    """The session is a side task started from another chat."""
+    try:
+        from aiforge_core.runtime import chat_store
+        return bool((chat_store.get_session(session_id) or {}).get("parent_id"))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _stream(pc):

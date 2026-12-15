@@ -230,9 +230,16 @@ def _start(child: dict, parent: dict) -> None:
     try:
         # The response is a lazy stream nobody reads here: the run lives on its
         # own thread and the UI attaches to it like any other chat.
+        # The parent chat's Keep going carries over: a side task does real
+        # work too, and must not give up sooner than the chat it came from.
+        try:
+            from aiforge_core.runtime import chat_keep_going
+            persist = bool(chat_keep_going.on(parent["id"]))
+        except Exception:  # noqa: BLE001
+            persist = False
         chat_session_message(child["id"], _SessionMsgBody(
             content=_context_preamble(parent) + (task.get("prompt") or ""),
-            mode=task.get("mode") or "simple"))
+            mode=task.get("mode") or "simple", quick=False, persist=persist))
     except Exception as exc:  # noqa: BLE001
         _log.warning("side task %s failed to start: %s", child["id"], exc)
         _set_task(child, state=STOPPED, ended=time.time(), error=str(exc)[:300])

@@ -137,7 +137,10 @@ def _message_turn_locked(session_id: int, body: _SessionMsgBody,
     _turn_mode = body.mode if body.mode in ("simple", "plan", "team") else "simple"
     # "Give me a plan for …" typed with the toggle on Simple is a plan turn:
     # read-only, ending in a plan to approve (see runtime/plan_request).
-    _plan_ask = wake is None and _turn_mode == "simple" and (
+    # Never for a side task: its text starts with the parent chat's recent
+    # messages, and a "plan" word in THEM turned a "create a config file"
+    # task into a read-only 8-step plan turn that could not write anything.
+    _plan_ask = wake is None and _turn_mode == "simple" and not session.get("parent_id") and (
         _asks_for_plan(body) or _answers_plan_question(session_id, body))
     if _plan_ask:
         _turn_mode = "plan"
