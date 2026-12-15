@@ -23,6 +23,7 @@ periodic loop (every 60 s) ─► scanner.tick ─► due? (interval_s, default 
 | `unanswered.py` | `needs_reply(thread, identity)` — the one "waiting on you" rule |
 | `scanner.py` | `scan_all`, `scan_one`, `tick`, `status`, periodic registration |
 | `sources/` | one module per system: `jira.py`, `confluence.py`, `email.py` |
+| `mail_sort.py` | sort Jira / Confluence / Teams notification mail into IMAP folders (preview / apply / undo / auto) |
 
 ## Adding a source (Confluence, Email)
 
@@ -232,6 +233,93 @@ Email; SSL/plain, verified TLS, egress policy, 30 s socket timeout).
   scan), `small_thread_max` 5.
 - **bounds**: one unreadable message is skipped; a 150 s scan deadline stops
   early and the UID cursor resumes from the last message read.
+
+## Mail sorting (`mail_sort.py`)
+
+One click (Actions → Email → "Sort Jira, Confluence & Teams mail") moves
+notification mail out of the Inbox into its own IMAP folder. Same mailbox
+config / TLS (`email` scope) / egress as the Email source.
+
+**Detection** (`classify(msg, Ctx)`, headers only — `BODY.PEEK[HEADER]`, never
+marks read). Conservative: mail from a person stays, even when it mentions a
+Jira key, "Confluence" or "Teams".
+
+| target | moved when |
+|---|---|
+| jira | `X-JIRA-FingerPrint`; Message-ID `<JIRA.…>`; sender `jira@` / `jira-…@` on `*.atlassian.net`, an `X-Atlassian-*` mail, the configured Jira host's domain, or an automated sender; display "… (Jira)" from such a sender; an automated mail In-Reply-To a `<JIRA.…>` id; List-Id with "jira" from an Atlassian sender |
+| confluence | Message-ID `<confluence.…>` or `…JavaMail.confluence@…`; sender `confluence@…` (same sender rules); display "… (Confluence)" |
+| teams | sender on `teams.microsoft.com` / `teams.mail.microsoft`; display "Microsoft Teams" / "<Person> in Microsoft Teams" from a Microsoft domain or an automated sender; an `X-MS-*` / `X-Microsoft-*` header mentioning Teams, or a notification subject ("… sent you a message", "You have N new messages in …", "New activity in Teams", "… mentioned you in …", "missed messages"), each only with an automated Microsoft sender |
+| any | `mail_sort.extra_rules.<target>`: `senders` (exact), `domains` (or subdomain), `subject_prefixes` — the user's own rules, checked first |
+
+An Atlassian sender (`*.atlassian.net`, `X-Atlassian-*`, configured host
+domain) whose product the headers do not say → the first 2 KB of the body
+(`BODY.PEEK[TEXT]<0.2048>`) is checked for a link to the configured Jira /
+Confluence host (`/browse/…` = Jira, `/wiki/…`, `/display/…` = Confluence).
+
+**Moves**: target folders are created when missing (names from settings; the
+server's LIST delimiter, the personal NAMESPACE prefix such as `INBOX.`, and an
+optional `parent`; an existing folder matching case-insensitively is reused).
+Mode per server capability (read after login):
+`move` = `UID MOVE`; `copy+expunge` (UIDPLUS) = `UID COPY` + `+FLAGS.SILENT (\Deleted)`
++ `UID EXPUNGE <exactly those UIDs>` (a failed expunge un-flags them); `copy-only`
+(neither) = `UID COPY`, originals left in place and reported. Never a bare
+`EXPUNGE`; messages already flagged `\Deleted` are skipped. Batches of 200,
+one failed batch is reported and the rest continue; at most `max_per_run`
+moves per run (`more: true` when some were left); ≤ 20 000 newest headers
+examined per folder. Never sorted out of: Sent (SPECIAL-USE `\Sent`, the
+`sent_folder` setting, common names), Drafts / Trash / Junk, the target folders.
+
+**Log** `$AIFORGE_CONFIG_DIR/mail_sort_runs.json` (last 50 runs):
+`{run_id, at, reason: user|auto, mode, moves: [{from_folder, to_folder, target,
+message_id, subject, uid, new_uid}], moved, errors, undone}` — `new_uid` from
+`COPYUID` when the server sends it.
+
+**Undo**: per logged move, `UID SEARCH HEADER Message-ID` in the target folder,
+then moved back the same way; the run is marked undone. A `copy-only` run cannot
+be undone (removing the copies would need a full EXPUNGE).
+
+**Auto-sort**: `mail_sort.auto_sort_mail` (default off). The Email scan
+classifies every new message it reads; notification mail never becomes an
+Actions item (it is not "needs reply"), and with auto-sort on it is moved after
+the scan over the same connection (only the newly scanned UIDs; never Sent).
+
+**Safety**: writes run inside `egress.mailbox_write(reason)` — own-mailbox
+writes with no recipients are allowed for the user's confirmed click
+(`confirm: true`) or the owner's auto-sort setting, even unattended; an
+`email_send` inside the block is still judged by the normal rule.
+`AIFORGE_EGRESS_OFF` / `AIFORGE_EMAIL_DISABLE` / the host allowlist still win.
+
+**Settings** (`PUT /api/actions/settings` merges per key):
+```json
+"mail_sort": {"enabled_targets": ["jira", "confluence", "teams"],
+              "folder_names": {"jira": "Jira", "confluence": "Confluence", "teams": "Teams"},
+              "parent": "",
+              "extra_rules": {"jira": {"senders": [], "domains": [], "subject_prefixes": []}, "…": {}},
+              "auto_sort_mail": false, "max_per_run": 5000}
+```
+
+### `POST /api/actions/mail-sort/preview`
+Body `{"folders"?: ["INBOX"], "since_days"?: 30, "folder_names"?: {...}}` — read-only (`EXAMINE`).
+```json
+{"ok": true, "scanned": 20, "total": 14, "max_per_run": 5000, "mode": "move",
+ "capabilities": {"move": true, "uidplus": true}, "errors": [],
+ "targets": {"jira": {"folder": "Jira", "exists": false, "count": 5, "enabled": true,
+                      "samples": [{"subject": "[JIRA] (AF-512) …", "folder": "INBOX",
+                                   "reason": "X-JIRA-FingerPrint header"}]},
+             "confluence": {…}, "teams": {…}}}
+```
+### `POST /api/actions/mail-sort/apply`
+Body `{"confirm": true, "folders"?, "since_days"?, "targets"?: ["jira"], "folder_names"?}`;
+without `confirm` → `{"ok": false, "error": "confirm_required"}`, nothing touched.
+→ `{"ok", "run_id", "moved": {"jira": 5, "confluence": 5, "teams": 4},
+"errors": [], "mode": "move|copy+expunge|copy-only", "target_folders", "more", "note"?}`.
+### `GET /api/actions/mail-sort/runs` → `{"runs": [{run_id, at, mode, reason, moved, count, undone, samples[], errors[]}]}`
+### `POST /api/actions/mail-sort/runs/{run_id}/undo`
+Body `{"confirm": true}` → `{"ok", "restored", "missing", "missing_samples", "errors"}`;
+404 unknown run; `already_undone`, `copy_only_run` errors.
+
+Refusals (all endpoints): `email_disabled`, `email_not_configured`,
+`email_egress_disabled`, `host_not_allowed`, `imap_failed` (+ `hint`).
 
 ## AI enrichment + reply (`enrich.py`, `reply.py`)
 

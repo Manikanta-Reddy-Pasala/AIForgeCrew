@@ -141,8 +141,81 @@ export interface ActionSettings {
   skip_bots?: boolean;
   ai_enrich?: boolean;
   sources: Record<string, Record<string, unknown> & { enabled?: boolean }>;
+  mail_sort?: MailSortSettings;
   effective_interval_s?: number;
   interval_env_managed?: boolean;
+}
+
+// ── Mail sorting (Jira / Confluence / Teams notification mail → folders) ──
+export type MailSortTarget = 'jira' | 'confluence' | 'teams';
+export const MAIL_SORT_TARGETS: MailSortTarget[] = ['jira', 'confluence', 'teams'];
+
+export interface MailSortSettings {
+  enabled_targets: MailSortTarget[];
+  folder_names: Record<MailSortTarget, string>;
+  parent: string;
+  extra_rules?: Record<string, { senders?: string[]; domains?: string[]; subject_prefixes?: string[] }>;
+  auto_sort_mail: boolean;
+  max_per_run: number;
+}
+
+export interface MailSortTargetPreview {
+  folder: string;
+  label?: string;
+  count: number;
+  exists?: boolean;
+  enabled?: boolean;
+  samples: { subject: string; folder?: string; reason?: string }[];
+}
+
+export interface MailSortPreview {
+  ok: boolean;
+  error?: string;
+  hint?: string;
+  targets: Record<MailSortTarget, MailSortTargetPreview>;
+  scanned: number;
+  total?: number;
+  max_per_run?: number;
+  capabilities: { move: boolean; uidplus: boolean };
+  mode?: 'move' | 'copy+expunge' | 'copy-only';
+  errors?: string[];
+}
+
+export interface MailSortApply {
+  ok: boolean;
+  error?: string;
+  hint?: string;
+  run_id?: string | null;
+  moved?: Record<MailSortTarget, number>;
+  errors?: string[];
+  mode?: 'move' | 'copy+expunge' | 'copy-only';
+  note?: string;
+  more?: boolean;
+  target_folders?: Record<MailSortTarget, string>;
+}
+
+export interface MailSortRun {
+  run_id: string;
+  at: number;
+  mode?: string;
+  reason?: string;
+  moved?: Record<MailSortTarget, number>;
+  count: number;
+  undone?: boolean;
+  undone_at?: number | null;
+  restored?: number | null;
+  errors?: string[];
+  folders?: string[];
+  samples?: string[];
+}
+
+export interface MailSortUndo {
+  ok: boolean;
+  error?: string;
+  hint?: string;
+  restored?: number;
+  missing?: number;
+  errors?: string[];
 }
 
 export interface ItemQuery {
@@ -197,8 +270,23 @@ export const actionsApi = {
     j<{ ok: boolean; url?: string; error?: string }>(`/actions/items/${enc(id)}/reply`, {
       method: 'POST', headers: JSON_HDR, body: JSON.stringify({ text, confirm: true }),
     }),
+  mailSortPreview: (body: { folders?: string[]; since_days?: number; folder_names?: Partial<Record<MailSortTarget, string>> } = {}) =>
+    j<MailSortPreview>('/actions/mail-sort/preview', {
+      method: 'POST', headers: JSON_HDR, body: JSON.stringify(body),
+    }),
+  /** Moves mail. Call ONLY from the user's click on "Move N emails". */
+  mailSortApply: (body: { targets?: MailSortTarget[]; folder_names?: Partial<Record<MailSortTarget, string>>;
+                          folders?: string[]; since_days?: number }) =>
+    j<MailSortApply>('/actions/mail-sort/apply', {
+      method: 'POST', headers: JSON_HDR, body: JSON.stringify({ ...body, confirm: true }),
+    }),
+  mailSortRuns: () => j<{ runs: MailSortRun[] }>('/actions/mail-sort/runs'),
+  mailSortUndo: (runId: string) =>
+    j<MailSortUndo>(`/actions/mail-sort/runs/${enc(runId)}/undo`, {
+      method: 'POST', headers: JSON_HDR, body: JSON.stringify({ confirm: true }),
+    }),
   settings: () => j<ActionSettings>('/actions/settings'),
-  saveSettings: (body: Partial<ActionSettings>) =>
+  saveSettings: (body: Partial<Omit<ActionSettings, 'mail_sort'>> & { mail_sort?: Partial<MailSortSettings> }) =>
     j<ActionSettings>('/actions/settings', {
       method: 'PUT', headers: JSON_HDR, body: JSON.stringify(body),
     }),

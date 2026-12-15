@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { actionsApi, type ActionSettings, type ActionStatus } from '../api/actions';
+import { actionsApi, MAIL_SORT_TARGETS, type ActionSettings, type ActionStatus, type MailSortSettings } from '../api/actions';
 import { Icon } from '../icons';
 import { backdrop } from '../a11y';
 import { SrcIcon } from './Actions.Item';
@@ -69,16 +69,20 @@ export function SettingsDrawer({ open, onClose, status, onSaved }: Props) {
   const setSrc = (src: string, key: string, v: unknown) =>
     setS(p => (p ? { ...p, sources: { ...p.sources, [src]: { ...(p.sources[src] || {}), [key]: v } } } : p));
 
+  const setSort = (patch: Partial<MailSortSettings>) =>
+    setS(p => (p && p.mail_sort ? { ...p, mail_sort: { ...p.mail_sort, ...patch } } : p));
+
   async function save() {
     if (!s) return;
     setSaving(true);
     try {
-      const body: Partial<ActionSettings> = {
+      const body: Parameters<typeof actionsApi.saveSettings>[0] = {
         interval_s: s.interval_s, only_involving_me: s.only_involving_me,
         ai_summary: s.ai_summary, flag_important_mail: s.flag_important_mail,
         notify_waiting_h: s.notify_waiting_h, skip_bots: s.skip_bots, sources: s.sources,
       };
       if (s.ai_enrich !== undefined) body.ai_enrich = s.ai_enrich;
+      if (s.mail_sort) body.mail_sort = { folder_names: s.mail_sort.folder_names, auto_sort_mail: s.mail_sort.auto_sort_mail };
       const fresh = await actionsApi.saveSettings(body);
       setS(fresh);
       toast.success('Scan settings saved');
@@ -130,6 +134,27 @@ export function SettingsDrawer({ open, onClose, status, onSaved }: Props) {
                       </div>
                     );
                   })}
+                  {src === 'email' && s.mail_sort && (
+                    <div style={{ marginTop: 10 }} className="act-ms-settings">
+                      <label className="act-label">Mail sorting</label>
+                      <div className="act-ms-names">
+                        {MAIL_SORT_TARGETS.map(t => (
+                          <span key={t} style={{ display: 'contents' }}>
+                            <span className="row tight"><SrcIcon source={t} small />{srcMeta(t).label}</span>
+                            <input value={s.mail_sort!.folder_names[t] || ''} aria-label={`${srcMeta(t).label} folder`}
+                                   onChange={e => setSort({ folder_names: { ...s.mail_sort!.folder_names, [t]: e.target.value } })} />
+                          </span>
+                        ))}
+                      </div>
+                      <div className="act-hint">Folder for each kind of notification mail (created when first needed).</div>
+                      <div className="act-toggle">
+                        <span>Keep sorting automatically on each scan<br />
+                          <span className="muted xs">New Jira, Confluence and Teams notifications are moved to these folders after every scan. Never touches Sent.</span></span>
+                        <Switch on={!!s.mail_sort.auto_sort_mail} label="Keep sorting automatically"
+                                onChange={v => setSort({ auto_sort_mail: v })} />
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}

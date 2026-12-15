@@ -9,6 +9,7 @@ import { Icon } from '../icons';
 import { ItemRow, SrcIcon, type SnoozeChoice } from './Actions.Item';
 import { DetailPanel } from './Actions.Detail';
 import { SettingsDrawer } from './Actions.Settings';
+import { MailSortModal, type MailSortView } from './Actions.MailSort';
 import {
   TAB_ORDER, TAB_SOURCE, TAB_SECTIONS, TAB_LABEL, tabFromHash, waitingSection,
   srcMeta, ago, inFrom, startOfToday, snoozeUntil, chatTaskText, type TabKey,
@@ -73,6 +74,7 @@ export default function Actions() {
   const [drawer, setDrawer] = useState(false);
   const [scanPoll, setScanPoll] = useState(false);
   const [aiMissing, setAiMissing] = useState(false);
+  const [sortView, setSortView] = useState<MailSortView | null>(null);
   const [, setTick] = useState(0);
 
   // Tab change → reset the per-tab filters ("All" defaults to today).
@@ -299,6 +301,12 @@ export default function Actions() {
               <button type="button" className={time === '7d' ? 'on' : ''} onClick={() => setTime('7d')}>7 days</button>
             </div>
             <label className="act-check"><input type="checkbox" checked={showDone} onChange={e => setShowDone(e.target.checked)} /> Show done</label>
+            {tab === 'mail' && st?.sources?.email?.configured && (
+              <button type="button" className="ghost sm act-ms-btn" onClick={() => setSortView('preview')}
+                      title="Move Jira, Confluence and Teams notification emails into their own folders">
+                <Icon.Folder size={12} /> Sort Jira, Confluence &amp; Teams mail
+              </button>
+            )}
             <div className="act-search">
               <Icon.Search size={14} />
               <input value={qText} onChange={e => setQText(e.target.value)} placeholder="Search title, person, key…" />
@@ -353,6 +361,8 @@ export default function Actions() {
         </>
       )}
 
+      <MailSortModal open={sortView !== null} view={sortView || 'preview'} onView={setSortView}
+                     onClose={() => setSortView(null)} onMoved={refreshAll} />
       <SettingsDrawer open={drawer} onClose={() => setDrawer(false)} status={st} onSaved={refreshAll} />
     </div>
   );

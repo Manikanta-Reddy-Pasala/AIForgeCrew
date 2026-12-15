@@ -12,6 +12,7 @@ export const SRC_META: Record<string, { letter: string; cls: string; label: stri
   jira:       { letter: 'J', cls: 'jira', label: 'Jira',       open: 'Open in Jira' },
   confluence: { letter: 'C', cls: 'conf', label: 'Confluence', open: 'Open in Confluence' },
   email:      { letter: '@', cls: 'mail', label: 'Email',      open: 'Open mail' },
+  teams:      { letter: 'T', cls: 'teams', label: 'Teams',     open: 'Open in Teams' },
 };
 export const srcMeta = (s: string) =>
   SRC_META[s] || { letter: (s || '?')[0].toUpperCase(), cls: 'other', label: s, open: 'Open' };
