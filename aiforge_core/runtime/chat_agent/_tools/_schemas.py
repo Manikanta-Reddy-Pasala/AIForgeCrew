@@ -548,10 +548,16 @@ CATALOG: dict = {
     # the wrong key made every native browse tool-call arrive with no command.
     "browse": ("Drive a headless browser: command = goto|screenshot|click|fill|"
                "extract_text|viewport|wait_for|console|scroll|type|key_press|"
-               "close. A screenshot is shown to the user under your answer.",
+               "mouse_click|close. click/fill take a selector (CSS or "
+               "text=Visible label); key_press takes key (Enter, Tab, "
+               "Control+A); scroll takes dx/dy pixels; mouse_click takes x/y "
+               "(and button). A screenshot is shown to the user under your answer.",
                {"command": "s", "url": "s", "selector": "s", "text": "s",
+                "key": "s", "x": "i", "y": "i", "button": "s",
+                "dx": "i", "dy": "i",
                 "path": "s", "width": "i", "height": "i", "state": "s",
-                "ms": "i", "full_page": "b"}, ("command",)),
+                "ms": "i", "full_page": "b", "clear": "b",
+                "errors_only": "b"}, ("command",)),
     # ── visual verification ──────────────────────────────────────────────
     "ui_check": ("Open the running app in a headless browser, screenshot it, "
                  "and report what a vision model SEES plus the page's console "
