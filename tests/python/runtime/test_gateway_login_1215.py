@@ -12,7 +12,26 @@ import pytest
 from aiforge_core.runtime.tools import _http_integration as h
 from aiforge_core.runtime.tools import gateway_login as gl
 
-STATE = {"valid": "v1", "logins": 0}
+STATE = {"valid": "v1", "logins": 0, "mode": "form"}
+
+JS_PAGE = """<html><body><div id=app>loading</div><script>
+setTimeout(function(){document.getElementById('app').innerHTML =
+'<form action="/users/sign_in" method="post">' +
+'<input type="hidden" name="authenticity_token" value="CSRF123">' +
+'<input type="text" name="user[login]">' +
+'<input type="password" name="user[password]">' +
+'<button type="submit">Sign in</button></form>';}, 200);
+</script></body></html>"""
+
+STEP1 = """<html><body><form action="/users/sign_in/next" method="post">
+<input type="{t}" name="identifier"><button type="submit">Next</button>
+</form></body></html>"""
+
+STEP2 = """<html><body><form action="/users/sign_in" method="post">
+<input type="hidden" name="authenticity_token" value="CSRF123">
+<input type="hidden" name="user[login]" value="{u}">
+<input type="password" name="user[password]"><button type="submit">Sign in</button>
+</form></body></html>"""
 
 FORM = """<html><body><form action="/users/sign_in" method="post">
 <input type="hidden" name="authenticity_token" value="CSRF123">
@@ -51,12 +70,16 @@ class _GW(BaseHTTPRequestHandler):
                 return self._send(200, b'{"name": "Manikanta.Pasala"}', "application/json")
             return self._send(302, extra=[("Location", "/users/sign_in")])
         if self.path.startswith("/users/sign_in"):
-            return self._send(200, FORM.encode(), extra=[("Set-Cookie", "_gw_pre=1; Path=/")])
+            page = {"form": FORM, "js": JS_PAGE, "steps": STEP1.replace("{t}", "text"),
+                    "email": STEP1.replace("{t}", "email")}[STATE["mode"]]
+            return self._send(200, page.encode(), extra=[("Set-Cookie", "_gw_pre=1; Path=/")])
         return self._send(200, b"<html>home</html>")
 
     def do_POST(self):  # noqa: N802
         n = int(self.headers.get("Content-Length") or 0)
         f = dict(urllib.parse.parse_qsl(self.rfile.read(n).decode()))
+        if self.path.startswith("/users/sign_in/next"):
+            return self._send(200, STEP2.replace("{u}", f.get("identifier", "")).encode())
         ok = (f.get("authenticity_token") == "CSRF123"
               and f.get("user[login]") == "mani" and f.get("user[password]") == "pw"
               and self._cookies().get("_gw_pre") == "1")
@@ -74,7 +97,7 @@ def gw(tmp_path, monkeypatch):
         monkeypatch.delenv(k, raising=False)
     from aiforge_core.net import egress
     monkeypatch.setattr(egress, "allow", lambda *a, **k: None)
-    STATE.update(valid="v1", logins=0)
+    STATE.update(valid="v1", logins=0, mode="form")
     gl._LAST_TRY.clear()
     srv = HTTPServer(("127.0.0.1", 0), _GW)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -151,3 +174,46 @@ def test_jira_login_jsp_form_fields():
     d = gl.build_post(form, "u", "p")
     assert d == {"os_username": "u", "os_password": "p", "os_cookie": "true",
                  "atl_token": "T", "login": "Log In"}
+
+
+def _have_browser() -> bool:
+    try:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            pw.chromium.launch(headless=True).close()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+browser = pytest.mark.skipif(not _have_browser(), reason="needs Playwright + Chromium")
+
+
+@browser
+def test_javascript_sign_in_page_uses_the_browser(gw):
+    STATE["mode"] = "js"
+    out = gl.sign_in("jira", "mani", "pw")
+    assert out["ok"] and "_gw_session" in out["cookies"]
+    assert _myself(gw)["ok"]
+
+
+@browser
+def test_username_then_password_steps(gw):
+    STATE["mode"] = "steps"
+    out = gl.sign_in("jira", "mani", "pw")
+    assert out["ok"]
+    assert _myself(gw)["ok"]
+
+
+@browser
+def test_browser_wrong_password_screenshot(gw):
+    STATE["mode"] = "js"
+    with pytest.raises(gl.LoginError, match="did not get through.*Screenshot"):
+        gl.sign_in("jira", "mani", "WRONG")
+
+
+@browser
+def test_email_only_field_says_so(gw):
+    STATE["mode"] = "email"
+    with pytest.raises(gl.LoginError, match="wants an email address"):
+        gl.sign_in("jira", "mani", "pw")

@@ -204,9 +204,10 @@ def sign_in(name: str, user: str | None = None, password: str | None = None,
         _, page_url, page = _open(base + "/users/sign_in")
     form = _login_form(page)
     if form is None:
-        raise LoginError(f"no sign-in form with a password field at {page_url} "
-                         "(the sign-in may need JavaScript or SSO — use the "
-                         "browser session cookie instead)")
+        # The page builds its form in JavaScript, or hands off to an SSO page:
+        # do it in a real (headless) browser instead.
+        return _finish(name, user, password, host, save,
+                       browser_sign_in(c, test_url, user, password, timeout=60))
     # 2. submit it
     action = urllib.parse.urljoin(page_url, form["action"] or page_url)
     if urllib.parse.urlsplit(action).scheme not in ("http", "https"):
@@ -232,6 +233,13 @@ def sign_in(name: str, user: str | None = None, password: str | None = None,
                "factor (OTP) is required" if still_form else
                " — the sign-in may need a second step AIForge cannot do"))
     cookie = _cookie_header(jar, host)
+    return _finish(name, user, password, host, save, (cookie, status))
+
+
+def _finish(name: str, user: str, password: str, host: str, save: bool,
+            got: "tuple[str, int]") -> dict:
+    from aiforge_core.config import integrations
+    cookie, status = got
     if not cookie:
         raise LoginError("the sign-in set no session cookie for " + host)
     if save:
@@ -243,6 +251,197 @@ def sign_in(name: str, user: str | None = None, password: str | None = None,
              name, user, cookie.count("=") , status)
     return {"ok": True, "status": status,
             "cookies": [p.split("=", 1)[0] for p in cookie.split("; ")]}
+
+
+# ───────────────────────── sign-in in a real browser ─────────────────────────
+
+_USER_SEL = ("input[type=email]:visible, input[autocomplete=username]:visible, "
+             "input[name*=user i]:visible, input[name*=login i]:visible, "
+             "input[name*=email i]:visible, input[id*=user i]:visible, "
+             "input[type=text]:visible")
+_PASS_SEL = "input[type=password]:visible"
+_SUBMIT_SEL = ("button[type=submit]:visible, input[type=submit]:visible, "
+               "button:visible:has-text('Sign in'), button:visible:has-text('Log in'), "
+               "button:visible:has-text('Next'), button:visible:has-text('Continue')")
+
+
+def _shot_path(host: str) -> str:
+    import os
+    from aiforge_core.config.paths import config_dir   # type: ignore
+    d = os.path.join(str(config_dir()), "logs")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, f"sign-in-{host or 'server'}.png")
+
+
+def browser_sign_in(c: dict, test_url: str, user: str, password: str,
+                    *, timeout: int = 60) -> "tuple[str, int]":
+    """Sign in with headless Chromium (JavaScript sign-in pages, SSO hand-offs,
+    username-then-password steps). Returns (cookie header, API status).
+    Runs in its own thread: Playwright's sync API refuses a thread that
+    already has an event loop."""
+    box: dict = {}
+
+    def _run() -> None:
+        try:
+            box["ok"] = _browser_sign_in(c, test_url, user, password, timeout)
+        except BaseException as exc:  # noqa: BLE001 — handed back below
+            box["err"] = exc
+
+    t = threading.Thread(target=_run, name="gateway-sign-in", daemon=True)
+    t.start()
+    t.join(timeout + 30)
+    if t.is_alive():
+        raise LoginError("the browser sign-in did not finish in time")
+    if "err" in box:
+        e = box["err"]
+        raise e if isinstance(e, LoginError) else LoginError(f"browser sign-in failed: {e}")
+    return box["ok"]
+
+
+def _browser_sign_in(c: dict, test_url: str, user: str, password: str,
+                     timeout: int) -> "tuple[str, int]":
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as exc:
+        raise LoginError("this sign-in page needs a browser and Playwright is not "
+                         "installed — use the browser session cookie instead") from exc
+    from aiforge_core.net import egress
+    from . import _http_integration as h
+    host = (urllib.parse.urlsplit(test_url).hostname or "").lower()
+    blocked: list[str] = []
+
+    def _route(route) -> None:
+        u = route.request.url
+        rh = (urllib.parse.urlsplit(u).hostname or "").lower()
+        if rh == host or rh.endswith("." + host) or u.startswith(("data:", "blob:")):
+            return route.continue_()
+        if egress.allow("web", u, method="GET") is None:
+            return route.continue_()
+        if rh not in blocked:
+            blocked.append(rh)
+        return route.abort()
+
+    ms = timeout * 1000
+    with sync_playwright() as pw:
+        try:
+            # No HTTPS auto-upgrade: a plain-http sign-in form would be
+            # re-sent as https and silently never submit.
+            browser = _launch(pw)
+        except Exception as exc:  # noqa: BLE001
+            raise LoginError(f"could not start the headless browser: {exc}") from exc
+        try:
+            ctx = browser.new_context(ignore_https_errors=True, user_agent=_UA)
+            ctx.route("**/*", _route)
+            page = ctx.new_page()
+            page.set_default_timeout(min(ms, 20_000))
+            page.goto(test_url, wait_until="domcontentloaded", timeout=ms)
+            _settle(page)
+            for _step in range(4):                   # user → (next) → password → submit
+                pw_box = page.locator(_PASS_SEL).first
+                has_pw = pw_box.count() > 0
+                u_box = page.locator(_USER_SEL).first
+                if u_box.count() > 0 and not (u_box.input_value() or "").strip():
+                    u_box.fill(user)
+                    try:
+                        valid = u_box.evaluate("e => e.checkValidity()")
+                    except Exception:  # noqa: BLE001
+                        valid = True
+                    if not valid:
+                        kind = u_box.get_attribute("type") or "text"
+                        raise LoginError(
+                            f"the sign-in page did not accept '{user}' as the "
+                            + ("username — it wants an email address" if kind == "email"
+                               else "username") + "; enter it the way you type it there")
+                if not has_pw and u_box.count() == 0:
+                    break                              # no sign-in fields left
+                if has_pw:
+                    pw_box.fill(password)
+                before = page.url
+                btn = page.locator(_SUBMIT_SEL).first
+                if btn.count() > 0:
+                    btn.click()
+                else:
+                    (pw_box if has_pw else u_box).press("Enter")
+                _settle(page, before)
+                if has_pw:
+                    # one more round only if a NEW password step appeared (rare)
+                    if page.locator(_PASS_SEL).count() == 0:
+                        break
+            resp = page.goto(test_url, wait_until="domcontentloaded", timeout=ms)
+            status = resp.status if resp else 0
+            final = page.url
+            if h.login_redirect(test_url, final) or status in (401, 403):
+                why = _visible_error(page)
+                shot = ""
+                try:
+                    shot = _shot_path(host)
+                    page.screenshot(path=shot, full_page=True)
+                except Exception:  # noqa: BLE001
+                    shot = ""
+                msg = "the browser sign-in did not get through"
+                if blocked:
+                    msg += (f" — the sign-in goes through {', '.join(blocked)}, which "
+                            "AIForge's Egress settings refuse; allow it in Settings → Egress")
+                elif why:
+                    msg += f" — the page says: {why}"
+                else:
+                    msg += (" — wrong username/password, or the sign-in needs a "
+                            "one-time code")
+                if shot:
+                    msg += f". Screenshot of where it stopped: {shot}"
+                raise LoginError(msg)
+            cookies = ctx.cookies(test_url)
+            cookie = "; ".join(f"{k['name']}={k['value']}" for k in cookies)
+            return cookie, status
+        finally:
+            browser.close()
+
+
+def _launch(pw):
+    """Headless Chromium; installs the browser build once if it is missing
+    (same rule as the browse tool)."""
+    args = {"headless": True, "args": [
+        # No HTTPS auto-upgrade: a plain-http sign-in form would be re-sent as
+        # https and silently never submit.
+        "--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable"]}
+    try:
+        return pw.chromium.launch(**args)
+    except Exception as exc:  # noqa: BLE001
+        from . import browser as _b
+        msg = str(exc).lower()
+        if not (_b._browser_install_allowed()
+                and any(h in msg for h in _b._BROWSER_MISSING_HINTS)):
+            raise
+        err = _b._install_chromium()
+        if err:
+            raise RuntimeError(f"chromium install failed: {err}") from exc
+        return pw.chromium.launch(**args)
+
+
+def _settle(page, before: str = "") -> None:
+    try:
+        if before:
+            page.wait_for_url(lambda u: u != before, timeout=10_000)
+    except Exception:  # noqa: BLE001 — same-page steps do not navigate
+        pass
+    try:
+        page.wait_for_load_state("networkidle", timeout=10_000)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _visible_error(page) -> str:
+    try:
+        for sel in ("[role=alert]", ".alert", ".error", ".flash-alert",
+                    ".flash-error", "#error", ".aui-message-error"):
+            el = page.locator(sel).first
+            if el.count() > 0:
+                t = " ".join((el.inner_text() or "").split())
+                if t:
+                    return t[:200]
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
 
 
 def relogin(name: str) -> bool:
