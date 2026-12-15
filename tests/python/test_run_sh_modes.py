@@ -73,7 +73,7 @@ def test_help_exits_zero_and_lists_the_real_flags() -> None:
     proc = _run(["--help"])
     assert proc.returncode == 0, proc.stderr
     for flag in (
-        "--port", "--host", "--dev", "--admin", "--skip-web", "--test",
+        "--port", "--host", "--dev", "--admin", "--skip-web", "--rebuild-web", "--test",
         "--reset-config", "--with-langfuse", "--install-model2vec", "--migrate",
     ):
         assert flag in proc.stdout, flag
@@ -149,7 +149,7 @@ def test_every_flag_shifts_exactly_its_own_tokens() -> None:
     misreported as the unknown arg instead of it."""
     proc = _run([
         "--port", "9999", "--host", "0.0.0.0",
-        "--dev", "--admin", "--skip-web", "--with-graphify", "--with-langfuse",
+        "--dev", "--admin", "--skip-web", "--rebuild-web", "--with-graphify", "--with-langfuse",
         "--install-model2vec", "--migrate", "--reset-config",
         "--lite", "--hybrid", "--no-build",
         "--sentinel-final",

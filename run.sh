@@ -35,6 +35,7 @@
 #                (AIFORGE_NETWORK=guarded|isolated does the same). There is no
 #                unlimited mode: run.sh always limits the internet.
 #   --skip-web   don't (re)build the web UI
+#   --rebuild-web  build the web UI now even if it looks up to date
 #   --test       probe the configured model endpoint, then exit
 #   --admin      this box is THE memory admin (exactly one per fleet); it
 #                merges every machine's knowledge and serves the result back
@@ -269,6 +270,7 @@ UNADMIN=0
 ADMIN_URL_SET=""
 GROUP_SET=""
 SKIP_WEB=0
+REBUILD_WEB=0
 
 # The printed URL looks like a working address from anywhere, but the default
 # bind is loopback: from a phone, another laptop, or a Windows browser pointed
@@ -352,6 +354,7 @@ while [[ $# -gt 0 ]]; do
     --admin-page) ADMIN_PAGE=1 ;;
     --spoke) UNADMIN=1 ;;
     --skip-web) SKIP_WEB=1 ;;
+    --rebuild-web) REBUILD_WEB=1 ;;
     --test) TEST=1 ;;
     --with-graphify) WITH_GRAPHIFY=1 ;;
     --with-langfuse) WITH_LANGFUSE=1 ;;
@@ -1658,24 +1661,49 @@ _lock_changed() {                        # $1 = dir
      || "$1/package-lock.json" -nt "$1/node_modules/.package-lock.json" ]]
 }
 if [[ $SKIP_WEB -eq 0 ]]; then
+  # Stale = the CONTENT of the UI sources differs from what web/dist was built
+  # from (a hash kept in web/dist/.src-hash). Not file times: `git checkout`
+  # of an older commit, a copy into the box, or a clock skew all left
+  # web/dist "newer" than the sources, so an old or new UI kept being served.
+  # vite.config.ts is in the set because it copies the on-device speech
+  # runtime into dist/speech/.
+  _web_src_hash() {
+    find web/src web/index.html web/vite.config.ts web/package.json \
+      web/package-lock.json -type f -print0 2>/dev/null | LC_ALL=C sort -z \
+      | xargs -0 cat 2>/dev/null \
+      | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-16
+  }
   _web_stale() {
-    # vite.config.ts is in the set because it copies the on-device speech
-    # runtime into dist/speech/. A src-only check would skip that rebuild.
-    [[ ! -f web/dist/index.html ]] || [[ -n "$(find web/src web/index.html \
-      web/vite.config.ts web/package.json web/package-lock.json \
-      -newer web/dist/index.html 2>/dev/null | head -1)" ]]
+    [[ $REBUILD_WEB -eq 1 ]] && return 0
+    [[ -f web/dist/index.html ]] || return 0
+    [[ "$(cat web/dist/.src-hash 2>/dev/null)" != "$(_web_src_hash)" ]]
+  }
+  _web_old_warning() {
+    if [[ -f web/dist/index.html ]]; then
+      echo "!! The web UI you will see is the OLD build (from $(date -r web/dist/index.html '+%F %T' 2>/dev/null || echo 'an earlier run'))." >&2
+      echo "!! Fix the error above, then: ./run.sh --rebuild-web" >&2
+    fi
   }
   if ! command -v npm >/dev/null 2>&1; then
     echo "!! No npm — the web UI cannot be built. Node normally comes with the" >&2
     echo "!! toolchain extra; on a platform with no nodejs wheel: $(_install_hint node)" >&2
+    _web_old_warning
   elif _lock_changed web && { echo "==> installing web deps (npm ci)"; ! _npm_ci web; }; then
     echo "!! npm ci failed in web/ — the UI is not built. The API still runs." >&2
+    _web_old_warning
   elif _web_stale; then
-    echo "==> building web UI"
-    ( cd web && npm run build --silent ) \
-      || echo "!! web UI build failed — see above. The API still runs." >&2
+    echo "==> building web UI$([[ $REBUILD_WEB -eq 1 ]] && echo ' (--rebuild-web)')"
+    _wh="$(_web_src_hash)"
+    if ( cd web && npm run build --silent ); then
+      printf '%s\n' "$_wh" > web/dist/.src-hash
+      echo "==> web UI built ($_wh)"
+    else
+      echo "!! web UI build failed — see above. The API still runs." >&2
+      _web_old_warning
+    fi
+    unset _wh
   else
-    echo "==> web UI up to date (use --skip-web to skip this check)"
+    echo "==> web UI up to date ($(cat web/dist/.src-hash 2>/dev/null); --rebuild-web forces a build)"
   fi
 fi
 
