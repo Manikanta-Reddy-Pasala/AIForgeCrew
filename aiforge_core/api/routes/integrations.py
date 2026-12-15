@@ -81,6 +81,43 @@ def _explain_404(result: dict, scope: str) -> dict:
     return result
 
 
+_ENV_PREFIX = {"jira": "JIRA", "confluence": "CONFLUENCE", "gitlab": "GITLAB",
+               "sonar": "SONAR", "blackduck": "BLACKDUCK"}
+
+
+def _what_was_used(result: dict, scope: str) -> dict:
+    """Say WHICH base URL / token the test used. Env vars beat the Settings
+    form, so a token pasted in the UI is silently ignored while
+    ``{PREFIX}_TOKEN`` is set in AIForge's environment — name that, and show
+    the last 4 characters of the token actually sent so it can be compared."""
+    prefix = _ENV_PREFIX.get(scope)
+    if not prefix:
+        return result
+    try:
+        from aiforge_core.config import integrations
+        stored = integrations.get(scope) or {}
+    except Exception:  # noqa: BLE001
+        stored = {}
+    env = [f"{prefix}_{k}" for k in ("BASE_URL", "TOKEN", "USER")
+           if (os.environ.get(f"{prefix}_{k}") or "").strip()]
+    token = ((os.environ.get(f"{prefix}_TOKEN") or stored.get("token") or "")
+             .strip())
+    if token:
+        result["token_used"] = "…" + token[-4:] if len(token) > 8 else "(short)"
+    if env:
+        result["env_override"] = env
+        ui_tok = str(stored.get("token") or "").strip()
+        note = (f"AIForge is using {', '.join(env)} from its environment "
+                "(run.sh / .env / docker env), which overrides what you saved in "
+                "this form")
+        if "TOKEN" in " ".join(env) and ui_tok and ui_tok != token:
+            note += " — the token you pasted here is NOT the one being sent"
+        note += (f". Remove {', '.join(env)} from the environment and restart, "
+                 "or update it there.")
+        result["hint"] = note + (" " + result["hint"] if result.get("hint") else "")
+    return result
+
+
 def _friendly(result: dict, scope: str) -> dict:
     """A certificate failure in a Test-connection result says how to fix it;
     a 404 says which URL was tried and why that is not the token."""
@@ -93,6 +130,8 @@ def _friendly(result: dict, scope: str) -> dict:
         result.get("auth"))
     if str(result.get("error") or "").startswith("http 404"):
         _explain_404(result, scope)
+    if not result.get("ok"):
+        _what_was_used(result, scope)
     from aiforge_core.net import tls
     for key in ("error", "detail"):
         if isinstance(result.get(key), str):

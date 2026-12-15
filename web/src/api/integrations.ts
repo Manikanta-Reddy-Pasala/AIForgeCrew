@@ -72,7 +72,7 @@ export const integrationsApi = {
       body: JSON.stringify(cfg),
     }),
   testConfluence: () =>
-    j<{ ok: boolean; base_url?: string; auth?: string; error?: string; detail?: string; hint?: string; denied_reason?: string }>(
+    j<{ ok: boolean; base_url?: string; auth?: string; error?: string; detail?: string; hint?: string; denied_reason?: string; token_used?: string; env_override?: string[] }>(
       '/integrations/confluence/test', { method: 'POST' }),
 
   getJira: () => j<ConfluenceCfg>('/integrations/jira'),
@@ -83,7 +83,7 @@ export const integrationsApi = {
       body: JSON.stringify(cfg),
     }),
   testJira: () =>
-    j<{ ok: boolean; base_url?: string; auth?: string; user?: string; error?: string; detail?: string; hint?: string; denied_reason?: string }>(
+    j<{ ok: boolean; base_url?: string; auth?: string; user?: string; error?: string; detail?: string; hint?: string; denied_reason?: string; token_used?: string; env_override?: string[] }>(
       '/integrations/jira/test', { method: 'POST' }),
 
   getGitlab: () => j<GitlabCfg>('/integrations/gitlab'),
@@ -94,7 +94,7 @@ export const integrationsApi = {
       body: JSON.stringify(cfg),
     }),
   testGitlab: () =>
-    j<{ ok: boolean; base_url?: string; auth?: string; user?: string; error?: string; detail?: string; hint?: string }>(
+    j<{ ok: boolean; base_url?: string; auth?: string; user?: string; error?: string; detail?: string; hint?: string; token_used?: string; env_override?: string[] }>(
       '/integrations/gitlab/test', { method: 'POST' }),
 
   getScan: (kind: ScanKind) => j<ScanCfg>(`/integrations/${kind}`),
@@ -105,7 +105,7 @@ export const integrationsApi = {
       body: JSON.stringify(cfg),
     }),
   testScan: (kind: ScanKind) =>
-    j<{ ok: boolean; base_url?: string; user?: string; version?: string; error?: string; detail?: string; hint?: string }>(
+    j<{ ok: boolean; base_url?: string; user?: string; version?: string; error?: string; detail?: string; hint?: string; token_used?: string; env_override?: string[] }>(
       `/integrations/${kind}/test`, { method: 'POST' }),
 
   getEmail: () => j<EmailCfg>('/integrations/email'),
