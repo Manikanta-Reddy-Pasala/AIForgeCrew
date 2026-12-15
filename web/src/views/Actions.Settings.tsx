@@ -1,0 +1,184 @@
+import { useEffect, useState } from 'react';
+import { toast } from 'sonner';
+import { actionsApi, type ActionSettings, type ActionStatus } from '../api/actions';
+import { Icon } from '../icons';
+import { backdrop } from '../a11y';
+import { SrcIcon } from './Actions.Item';
+import { srcMeta } from './Actions.helpers';
+
+const LIST_LABEL: Record<string, { label: string; add: string; hint: string }> = {
+  projects: { label: 'projects', add: 'add project', hint: 'Assigned to you, reported by you, watched by you, or mentioning you.' },
+  spaces:   { label: 'spaces to watch', add: 'add space', hint: 'New pages, page edits, and comments on pages you wrote or watch.' },
+  folders:  { label: 'folders', add: 'add folder', hint: 'The Sent folder is read to know which threads you already answered.' },
+};
+
+const INTERVALS: [number, string][] = [
+  [300, '5 minutes'], [900, '15 minutes'], [1800, '30 minutes'], [3600, '1 hour'], [0, 'Only when I click Scan now'],
+];
+
+function Switch({ on, onChange, label }: Readonly<{ on: boolean; onChange: (v: boolean) => void; label: string }>) {
+  return (
+    <button type="button" role="switch" aria-checked={on} aria-label={label}
+            className={`act-sw${on ? ' on' : ''}`} onClick={() => onChange(!on)} />
+  );
+}
+
+function ChipsInput({ values, onChange, placeholder }: Readonly<{ values: string[]; onChange: (v: string[]) => void; placeholder: string }>) {
+  const [text, setText] = useState('');
+  const add = () => {
+    const parts = text.split(',').map(s => s.trim()).filter(Boolean);
+    if (parts.length) onChange([...values, ...parts.filter(p => !values.includes(p))]);
+    setText('');
+  };
+  return (
+    <div className="act-tags">
+      {values.map(v => (
+        <span className="act-tag" key={v}>{v}
+          <button type="button" aria-label={`Remove ${v}`} onClick={() => onChange(values.filter(x => x !== v))}>✕</button>
+        </span>
+      ))}
+      <input value={text} placeholder={`+ ${placeholder}`} onChange={e => setText(e.target.value)}
+             onBlur={add}
+             onKeyDown={e => {
+               if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); add(); }
+               else if (e.key === 'Backspace' && !text && values.length) onChange(values.slice(0, -1));
+             }} />
+    </div>
+  );
+}
+
+type Props = Readonly<{ open: boolean; onClose: () => void; status?: ActionStatus; onSaved: () => void }>;
+
+export function SettingsDrawer({ open, onClose, status, onSaved }: Props) {
+  const [s, setS] = useState<ActionSettings | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    actionsApi.settings().then(setS).catch(e => toast.error(`Could not load scan settings: ${e.message}`));
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, [open, onClose]);
+
+  const set = <K extends keyof ActionSettings>(k: K, v: ActionSettings[K]) => setS(p => (p ? { ...p, [k]: v } : p));
+  const setSrc = (src: string, key: string, v: unknown) =>
+    setS(p => (p ? { ...p, sources: { ...p.sources, [src]: { ...(p.sources[src] || {}), [key]: v } } } : p));
+
+  async function save() {
+    if (!s) return;
+    setSaving(true);
+    try {
+      const body: Partial<ActionSettings> = {
+        interval_s: s.interval_s, only_involving_me: s.only_involving_me,
+        ai_summary: s.ai_summary, flag_important_mail: s.flag_important_mail,
+        notify_waiting_h: s.notify_waiting_h, skip_bots: s.skip_bots, sources: s.sources,
+      };
+      if (s.ai_enrich !== undefined) body.ai_enrich = s.ai_enrich;
+      const fresh = await actionsApi.saveSettings(body);
+      setS(fresh);
+      toast.success('Scan settings saved');
+      onSaved();
+      onClose();
+    } catch (e) {
+      toast.error(`Save failed: ${(e as Error).message}`);
+    } finally { setSaving(false); }
+  }
+
+  if (!open) return null;
+  const order = ['confluence', 'jira', 'email'];
+  const srcNames = s ? [...order.filter(n => n in s.sources), ...Object.keys(s.sources).filter(n => !order.includes(n))] : [];
+  const intervalKnown = s && INTERVALS.some(([v]) => v === s.interval_s);
+
+  return (
+    <>
+      <div className="act-scrim" {...backdrop(onClose)} />
+      <aside className="act-drawer" aria-label="Scan settings">
+        <div className="act-dr-head">
+          <h3>Scan settings</h3>
+          <span className="act-spacer" />
+          <button type="button" className="ghost sm" onClick={onClose} aria-label="Close"><Icon.X size={12} /></button>
+        </div>
+        {!s ? (
+          <div className="act-dr-body"><div className="skeleton" style={{ height: 200 }} /></div>
+        ) : (
+          <div className="act-dr-body">
+            {srcNames.map(src => {
+              const cfg = s.sources[src] || {};
+              const m = srcMeta(src);
+              const st = status?.sources?.[src];
+              const lists = Object.entries(cfg).filter(([, v]) => Array.isArray(v));
+              return (
+                <div className="act-field" key={src}>
+                  <div className="act-toggle" style={{ borderBottom: 'none', paddingTop: 0 }}>
+                    <span className="row tight"><SrcIcon source={src} small /><b>{m.label}</b>
+                      {st && !st.configured && <span className="xs muted">not configured</span>}</span>
+                    <Switch on={cfg.enabled !== false} label={`Scan ${m.label}`} onChange={v => setSrc(src, 'enabled', v)} />
+                  </div>
+                  {lists.map(([key, v]) => {
+                    const lab = LIST_LABEL[key] || { label: key.replace(/_/g, ' '), add: `add ${key.replace(/s$/, '')}`, hint: '' };
+                    return (
+                      <div key={key} style={{ marginTop: 6 }}>
+                        <label className="act-label">{m.label} {lab.label}</label>
+                        <ChipsInput values={(v as unknown[]).map(String)} placeholder={lab.add}
+                                    onChange={nv => setSrc(src, key, nv)} />
+                        {lab.hint && <div className="act-hint">{lab.hint}</div>}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+
+            <div className="act-field">
+              <label className="act-label" htmlFor="act-interval">Scan every</label>
+              <select id="act-interval" value={s.interval_s} disabled={!!s.interval_env_managed}
+                      onChange={e => set('interval_s', Number(e.target.value))}>
+                {!intervalKnown && <option value={s.interval_s}>{Math.round(s.interval_s / 60)} minutes</option>}
+                {INTERVALS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+              {s.interval_env_managed && <div className="act-hint">Set by AIFORGE_ACTIONS_SCAN_S on the server.</div>}
+            </div>
+
+            <div>
+              <div className="act-toggle"><span>Only items that involve me<br /><span className="muted xs">mentions, assigned, my pages/issues, mail to me</span></span>
+                <Switch on={!!s.only_involving_me} label="Only items that involve me" onChange={v => set('only_involving_me', v)} /></div>
+              <div className="act-toggle"><span>AI summary for new / updated pages</span>
+                <Switch on={!!s.ai_summary} label="AI summary" onChange={v => set('ai_summary', v)} /></div>
+              <div className="act-toggle"><span>AI reads waiting and important items<br /><span className="muted xs">fills the Decision box and a reply draft</span></span>
+                <Switch on={s.ai_enrich !== false} label="AI enrich" onChange={v => set('ai_enrich', v)} /></div>
+              <div className="act-toggle"><span>AI flags important mail (not to me directly)</span>
+                <Switch on={!!s.flag_important_mail} label="Flag important mail" onChange={v => set('flag_important_mail', v)} /></div>
+              <div className="act-toggle"><span>Notify me when something waits &gt; 24 h</span>
+                <Switch on={(s.notify_waiting_h ?? 0) > 0} label="Notify on long waits" onChange={v => set('notify_waiting_h', v ? 24 : 0)} /></div>
+              <div className="act-toggle"><span>Skip bots and automated mail</span>
+                <Switch on={!!s.skip_bots} label="Skip bots" onChange={v => set('skip_bots', v)} /></div>
+            </div>
+
+            {status && Object.values(status.sources).some(x => x.identity?.display || x.identity?.emails?.length) && (
+              <div className="act-field">
+                <label className="act-label">Who am I</label>
+                <div className="row tight">
+                  {Object.entries(status.sources).map(([k, x]) => x.identity && (
+                    <span className="chip act-chip" key={k}>
+                      {srcMeta(k).label}: {x.identity.display || x.identity.emails?.[0] || x.identity.ids?.[0]}
+                    </span>
+                  ))}
+                </div>
+                <div className="act-hint">Read from each connection; used to find mentions and replies.</div>
+              </div>
+            )}
+          </div>
+        )}
+        <div className="act-dr-foot">
+          <button type="button" className="ghost" onClick={onClose}>Cancel</button>
+          <button type="button" onClick={save} disabled={!s || saving}>{saving ? 'Saving…' : 'Save'}</button>
+        </div>
+      </aside>
+    </>
+  );
+}

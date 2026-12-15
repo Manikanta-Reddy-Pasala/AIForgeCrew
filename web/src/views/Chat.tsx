@@ -36,6 +36,7 @@ import { atEdge, freshCursor, rememberInput, step as historyStep } from './Chat.
 // Lives OUTSIDE the component so a lazy-route/Suspense REMOUNT can't reset it
 // (a useRef guard did, and one click created 2-3 chats).
 let builderLaunchAtMs = 0;
+let prefillLaunchAtMs = 0;   // same guard for ?prefill= (Actions → chat task)
 
 // Trailing " · N msgs" label for a session, or '' when the count is absent/zero.
 function msgCountLabel(count?: number | null): string {
@@ -1016,6 +1017,24 @@ export default function Chat({ project }: { project?: ChatProject } = {}) {
     (async () => {
       const id = await createSession();
       if (id !== null) setBuilderForSession(id, b as BuilderKind);
+      setTimeout(() => textareaRef.current?.focus(), 50);
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
+
+  // `?prefill=<text>` (Actions → "Make a chat task"): open a FRESH chat with
+  // the text in the input box. Nothing is sent; same remount guard as builder.
+  useEffect(() => {
+    const text = searchParams.get('prefill');
+    if (!text) return;
+    const now = Date.now();
+    if (now - prefillLaunchAtMs < 3000) return;
+    prefillLaunchAtMs = now;
+    setSearchParams({}, { replace: true });
+    (async () => {
+      const id = await createSession();
+      if (id === null) return;
+      setInput(text);
       setTimeout(() => textareaRef.current?.focus(), 50);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps

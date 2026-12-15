@@ -3,12 +3,13 @@ import { createRoot } from 'react-dom/client';
 import {
   BrowserRouter, Routes, Route, NavLink, Navigate, useLocation, matchPath,
 } from 'react-router-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
 import './styles.css';
 import { Icon } from './icons';
 import { ErrorBoundary } from './ErrorBoundary';
 import LlmMeter from './components/LlmMeter';
+import { actionsApi } from './api/actions';
 
 // Lazy-load every view so the main bundle stays small and pages load instantly.
 const Home         = lazy(() => import('./views/Home'));
@@ -27,6 +28,7 @@ const Trace        = lazy(() => import('./views/Trace'));
 const LlmTrace     = lazy(() => import('./views/LlmTrace'));
 const WorkflowGraph = lazy(() => import('./views/WorkflowGraph'));
 const Perf          = lazy(() => import('./views/Perf'));
+const Actions       = lazy(() => import('./views/Actions'));
 
 function RouteFallback() {
   return (
@@ -52,12 +54,15 @@ type NavItem = {
   label: string;
   icon: keyof typeof Icon;
   end?: boolean;
+  /** live count shown as a red badge (Actions: unread waiting items) */
+  badge?: 'actions';
 };
 
 const NAV: { group: string; items: NavItem[] }[] = [
   {
     group: 'Operate',
     items: [
+      { to: '/actions',   label: 'Actions',    icon: 'Inbox', badge: 'actions' },
       { to: '/tickets',   label: 'Tickets',    icon: 'Tickets' },
       { to: '/jobs',      label: 'Jobs',       icon: 'Refresh' },
       { to: '/projects',  label: 'Projects',   icon: 'Folder' },
@@ -88,6 +93,7 @@ const NAV: { group: string; items: NavItem[] }[] = [
 
 const TITLE_MAP: Record<string, string> = {
   '/':           'Home',
+  '/actions':    'Actions',
   '/tickets':    'Tickets',
   '/jobs':       'Scheduled Jobs',
   '/projects':   'Projects',
@@ -164,7 +170,19 @@ function TopBar({ onToggleSidebar, collapsed }: Readonly<{ onToggleSidebar: () =
   );
 }
 
+/** Unread "Waiting on you" items, polled every minute for the sidebar badge. */
+function useActionsBadge(): number {
+  const { data } = useQuery({
+    queryKey: ['actions', 'counts'],
+    queryFn: actionsApi.counts,
+    refetchInterval: 60_000,
+    retry: false,
+  });
+  return data?.waiting?.unread ?? 0;
+}
+
 function Sidebar() {
+  const actionsUnread = useActionsBadge();
   return (
     <aside className="sidebar">
       <div className="brand">
@@ -187,6 +205,11 @@ function Sidebar() {
               >
                 <span className="nav-icon"><I size={16} /></span>
                 <span className="nav-link-label">{it.label}</span>
+                {it.badge === 'actions' && actionsUnread > 0 && (
+                  <span className="nav-badge" title={`${actionsUnread} unread waiting on you`}>
+                    {actionsUnread > 99 ? '99+' : actionsUnread}
+                  </span>
+                )}
               </NavLink>
             );
           })}
@@ -227,6 +250,7 @@ function Shell() {
             {/* Dashboard and Board were removed; old bookmarks land on Tickets. */}
             <Route path="/dashboard" element={<Navigate to="/tickets" replace />} />
             <Route path="/board" element={<Navigate to="/tickets" replace />} />
+            <Route path="/actions" element={<Actions />} />
             <Route path="/tickets" element={<Tickets />} />
             <Route path="/tickets/:id" element={<TicketDetail />} />
             <Route path="/jobs" element={<Jobs />} />

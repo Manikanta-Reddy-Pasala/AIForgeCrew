@@ -109,7 +109,9 @@ interface BulkState {
 }
 
 export default function Home() {
-  const [tab, setTab] = useState<'agent' | 'integrations'>('agent');
+  // `/?tab=integrations` opens the Integrations tab (Actions links here).
+  const [tab, setTab] = useState<'agent' | 'integrations'>(() =>
+    new URLSearchParams(window.location.search).get('tab') === 'integrations' ? 'integrations' : 'agent');
   const [providers, setProviders] = useState<ProviderCatalog[] | null>(null);
   const [snapshot, setSnapshot] =
     useState<Record<AgentRole, AgentRoleConfig> | null>(null);
