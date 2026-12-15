@@ -117,6 +117,17 @@ export const integrationsApi = {
       body: JSON.stringify({ cookie }),
     }),
 
+  getGatewayLogin: (name: string) =>
+    j<GatewayLoginStatus>(`/integrations/${name}/gateway-login`),
+  gatewaySignIn: (name: string, user: string, password: string) =>
+    j<GatewayLoginStatus & { ok?: boolean; error?: string; cookies?: string[] }>(`/integrations/${name}/gateway-login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user, password }),
+    }),
+  gatewayForget: (name: string) =>
+    j<GatewayLoginStatus>(`/integrations/${name}/gateway-login`, { method: 'DELETE' }),
+
   getEmail: () => j<EmailCfg>('/integrations/email'),
   setEmail: (cfg: {
     smtp_host?: string; smtp_port?: number; smtp_user?: string; smtp_password?: string;
@@ -136,3 +147,5 @@ export const integrationsApi = {
       imap?: { ok: boolean; host?: string; port?: number; user?: string; error?: string } | null;
     }>('/integrations/email/test', { method: 'POST' }),
 };
+
+export interface GatewayLoginStatus { has_login: boolean; user: string; last_login_at: number }

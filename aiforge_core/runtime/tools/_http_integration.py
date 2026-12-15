@@ -193,6 +193,30 @@ def http_request(method: str, url: str, *, headers: dict,
                  capture_headers: tuple[str, ...] = (),
                  parse_json: bool = True,
                  credential_exchange: bool = False) -> dict:
+    """See :func:`_http_request_once`. When the call is redirected to a
+    sign-in page and a gateway username/password is saved for this
+    integration, sign in again (``gateway_login.relogin``) and retry ONCE."""
+    kw = dict(headers=headers, body=body, timeout=timeout, body_cap=body_cap,
+              context=context, capture_headers=capture_headers,
+              parse_json=parse_json, credential_exchange=credential_exchange)
+    out = _http_request_once(method, url, **kw)
+    if out.get("login_url"):
+        try:
+            from . import gateway_login, integration_log as _ilog
+            name = _ilog.integration_of(url)
+            if name and name != "?" and gateway_login.relogin(name):
+                return _http_request_once(method, url, **kw)
+        except Exception:  # noqa: BLE001 — a failed renew keeps the first answer
+            pass
+    return out
+
+
+def _http_request_once(method: str, url: str, *, headers: dict,
+                 body: dict | None = None, timeout: int = 20,
+                 body_cap: int = 200_000, context=None,
+                 capture_headers: tuple[str, ...] = (),
+                 parse_json: bool = True,
+                 credential_exchange: bool = False) -> dict:
     """Issue one JSON request and return the soft-error envelope.
 
     Returns ``{"ok": True, "data": <json|str|{}>}`` on success (an empty body —
@@ -314,8 +338,10 @@ def _login_refusal(url: str, final_url: str, had_cookie: bool = False) -> dict:
                        f"({final_url}) instead of answering {url}: the token "
                        "was not accepted. A browser works because it carries "
                        "your login session; AIForge only has the token. Fix: "
-                       "paste your browser's session cookie in this "
-                       "integration's \"Browser session cookie\" field, or "
+                       "in this integration's card use \"Sign in through the "
+                       "sign-in page\" (username + password; AIForge keeps "
+                       "and renews the session), or paste a browser session "
+                       "cookie, or "
                        "check the token is valid for this server and of the "
                        "type it accepts (e.g. a Jira Personal Access Token).")}
 

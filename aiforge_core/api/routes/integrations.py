@@ -503,3 +503,46 @@ def integrations_cookie_set(name: str, body: _CookieBody) -> dict:
     integrations.set_(name, {"session_cookie": v})
     return integrations_cookie_get(name)
 
+
+class _GatewayLoginBody(BaseModel):
+    user: str = ""
+    password: str = ""
+
+
+@router.get("/api/integrations/{name}/gateway-login")
+def integrations_gateway_get(name: str) -> dict:
+    """Saved sign-in for the gateway in front of this server (no password)."""
+    from fastapi import HTTPException
+    from aiforge_core.runtime.tools import gateway_login
+    if name not in _COOKIE_SCOPES:
+        raise HTTPException(404, "unknown integration")
+    return gateway_login.status(name)
+
+
+@router.post("/api/integrations/{name}/gateway-login")
+def integrations_gateway_sign_in(name: str, body: _GatewayLoginBody) -> dict:
+    """Sign in through the server's sign-in page with username + password and
+    keep the session; AIForge signs in again by itself when it expires. An
+    empty password reuses the saved one."""
+    from fastapi import HTTPException
+    from aiforge_core.runtime.tools import gateway_login
+    if name not in _COOKIE_SCOPES:
+        raise HTTPException(404, "unknown integration")
+    saved = gateway_login._conf(name)
+    user = body.user.strip() or saved.get("gateway_user", "")
+    password = body.password or saved.get("gateway_password", "")
+    try:
+        r = gateway_login.sign_in(name, user, password)
+    except gateway_login.LoginError as exc:
+        return {"ok": False, "error": str(exc), **gateway_login.status(name)}
+    return {**r, **gateway_login.status(name)}
+
+
+@router.delete("/api/integrations/{name}/gateway-login")
+def integrations_gateway_forget(name: str) -> dict:
+    from fastapi import HTTPException
+    from aiforge_core.runtime.tools import gateway_login
+    if name not in _COOKIE_SCOPES:
+        raise HTTPException(404, "unknown integration")
+    return gateway_login.forget(name)
+
