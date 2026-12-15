@@ -485,6 +485,7 @@ export function EmailCard() {
           r.imap?.ok ? `IMAP ${r.imap.host || ''} ✓` : null,
         ].filter(Boolean);
         toast.success(`Connected — ${parts.join(' · ') || 'ok'}`);
+        if (r.warning) toast.warning(r.warning, { duration: 14000 });
       } else {
         toast.error(`${r.error || 'Test failed'}${r.hint ? ' — ' + r.hint : ''}`, { duration: 14000 });
       }

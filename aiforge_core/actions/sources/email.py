@@ -285,6 +285,22 @@ class EmailActionsSource(Source):
         except Exception:  # noqa: BLE001
             return False
 
+    def not_configured_reason(self) -> str:
+        """Why :meth:`configured` is False, in words the page can show."""
+        try:
+            from aiforge_core.runtime.tools import email_tool
+            if email_tool._disabled():
+                return "email is switched off on this install (AIFORGE_EMAIL_DISABLE)"
+            smtp = email_tool._smtp_conf().get("host")
+            if smtp and not self.client.conf().get("host"):
+                guess = email_tool.imap_host_guess(smtp)
+                return ("only SMTP (sending) is set — reading mail needs the IMAP "
+                        "host in Settings → Integrations → Email"
+                        + (f" (often {guess}, port 993)" if guess else ""))
+        except Exception:  # noqa: BLE001
+            pass
+        return "no IMAP host set in Settings → Integrations → Email"
+
     def _folders(self) -> "list[str]":
         f = self.cfg.get("folders")
         if isinstance(f, str):

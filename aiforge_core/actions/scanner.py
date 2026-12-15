@@ -235,10 +235,13 @@ def status() -> dict:
     out = {}
     for name, cls in registry.items():
         meta = store.source_meta(name)
+        why = ""
         try:
             src = create(name)
             configured = bool(src.configured())
             scope = src.scope()
+            if not configured and hasattr(src, "not_configured_reason"):
+                why = src.not_configured_reason()
         except Exception:  # noqa: BLE001
             configured, scope = False, ""
         ident = meta.get("identity") or {}
@@ -253,6 +256,7 @@ def status() -> dict:
             "last_error": meta.get("last_error") or "",
             "last_count": meta.get("last_count") or 0,
             "identity_warning": meta.get("identity_warning") or "",
+            "not_configured_reason": why,
             "identity": ({"display": ident.get("display", ""),
                           "ids": ident.get("ids") or [],
                           "emails": ident.get("emails") or []} if ident else None),

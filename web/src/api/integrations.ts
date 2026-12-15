@@ -122,7 +122,7 @@ export const integrationsApi = {
     }),
   testEmail: () =>
     j<{
-      ok: boolean; error?: string; hint?: string;
+      ok: boolean; error?: string; hint?: string; warning?: string;
       smtp?: { ok: boolean; host?: string; port?: number; user?: string; error?: string } | null;
       imap?: { ok: boolean; host?: string; port?: number; user?: string; error?: string } | null;
     }>('/integrations/email/test', { method: 'POST' }),

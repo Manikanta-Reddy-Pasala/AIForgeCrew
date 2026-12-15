@@ -120,6 +120,8 @@ export interface ActionSourceStatus {
   last_count?: number;
   /** Account lookup failed; scanning goes on with a fallback identity. */
   identity_warning?: string;
+  /** Why a source counts as not configured (e.g. email: SMTP only, no IMAP). */
+  not_configured_reason?: string;
   identity?: { display?: string; ids?: string[]; emails?: string[] } | null;
 }
 
