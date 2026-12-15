@@ -314,7 +314,7 @@ def url(monkeypatch):
         def read(self):
             return state["body"].encode()
     monkeypatch.setattr(urllib.request, "urlopen",
-                        lambda req, timeout=None: _Resp())
+                        lambda req, timeout=None, context=None: _Resp())
     return state
 
 

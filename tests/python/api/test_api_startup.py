@@ -110,7 +110,7 @@ def lm_studio(monkeypatch):
             import json
             return json.dumps(state["payload"]).encode()
 
-    def _urlopen(url, timeout=None):
+    def _urlopen(url, timeout=None, context=None):
         state["url"] = url
         if isinstance(state["payload"], Exception):
             raise state["payload"]
