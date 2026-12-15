@@ -30,3 +30,29 @@ def tls_put(body: TlsBody) -> dict:
     from aiforge_core.net import tls
     tls.save_settings(insecure_all=body.insecure_all, scopes=body.scopes)
     return {"ok": True, **tls.status()}
+
+
+# ── Settings → Browser: saved logins for the browse tool ─────────────────
+class BrowserLoginsBody(BaseModel):
+    keep_logins: bool | None = None
+    sites: list[str] | str | None = None
+
+
+@router.get("/api/runtime/browser-logins")
+def browser_logins_get() -> dict:
+    from aiforge_core.runtime.tools import browser_logins
+    return browser_logins.status()
+
+
+@router.put("/api/runtime/browser-logins")
+def browser_logins_put(body: BrowserLoginsBody) -> dict:
+    from aiforge_core.runtime.tools import browser_logins
+    return {"ok": True, **browser_logins.save_settings(
+        keep_logins=body.keep_logins, sites=body.sites)}
+
+
+@router.post("/api/runtime/browser-logins/forget")
+def browser_logins_forget() -> dict:
+    from aiforge_core.runtime.tools import browser_logins
+    n = browser_logins.forget()
+    return {"ok": True, "forgotten": n, **browser_logins.status()}

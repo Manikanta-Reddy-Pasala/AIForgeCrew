@@ -43,6 +43,15 @@ export type ResponseLanguage = {
 /** Settings → Network: the explicit "Don't verify TLS certificates" switch
  *  (net.tls). `scopes` are the service scopes; `integrations` mirror the
  *  per-integration checkboxes (saved on each integration card). */
+/** Settings → Browser: saved logins for the browse tool (opt-in). */
+export interface BrowserLoginsStatus {
+  keep_logins: boolean;
+  sites: string[];
+  enabled: boolean;
+  env_managed: boolean;
+  saved_sites: string[];
+}
+
 export type TlsStatus = {
   insecure_all: boolean;
   env_insecure_all: boolean;
@@ -117,6 +126,16 @@ export const api = {
   // FAILED" used to be a dead end for anyone without shell access.
   ca: () => j<CaStatus>('/runtime/ca'),
   tls: () => j<TlsStatus>('/runtime/tls'),
+  browserLogins: () => j<BrowserLoginsStatus>('/runtime/browser-logins'),
+  setBrowserLogins: (body: { keep_logins?: boolean; sites?: string[] }) =>
+    j<BrowserLoginsStatus & { ok: boolean }>('/runtime/browser-logins', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  forgetBrowserLogins: () =>
+    j<BrowserLoginsStatus & { ok: boolean; forgotten: number }>('/runtime/browser-logins/forget', {
+      method: 'POST',
+    }),
   setTls: (body: { insecure_all?: boolean; scopes?: Record<string, boolean> }) =>
     j<TlsStatus & { ok: boolean }>('/runtime/tls', {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },

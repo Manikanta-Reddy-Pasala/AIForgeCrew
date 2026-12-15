@@ -51,6 +51,7 @@ DEFAULTS: dict = {
     "lookback_days": 7,
     "retention_days": 30,
     "ai_summary": True,
+    "draft_accept_deadlines": True, # AI drafts may say yes to a deadline the item asks
     "ai_enrich": True,              # AI summary / ask / draft per item (enrich.py)
     "flag_important_mail": True,
     "notify_waiting_h": 24,
@@ -60,7 +61,8 @@ DEFAULTS: dict = {
     "mail_sort": {},                # actions/mail_sort.py DEFAULTS (normalised there)
 }
 
-_BOOLS = ("only_involving_me", "ai_summary", "ai_enrich", "flag_important_mail", "skip_bots")
+_BOOLS = ("only_involving_me", "ai_summary", "ai_enrich", "flag_important_mail",
+          "skip_bots", "draft_accept_deadlines")
 _NUMS = {"lookback_days": (1, 90), "retention_days": (1, 365),
          "notify_waiting_h": (0, 24 * 30)}
 

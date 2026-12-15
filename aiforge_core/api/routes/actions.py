@@ -48,6 +48,10 @@ class _ReplyBody(BaseModel):
     confirm: bool = False
     # email only: narrow the recipients (each must be a thread participant)
     to: list[str] | str | None = None
+    # email only: None = everyone else on the message (reply-all); a list
+    # narrows it (each must be a thread participant); [] = nobody
+    cc: list[str] | str | None = None
+    reply_all: bool | None = None
 
 
 class _MarkSeen(BaseModel):
@@ -87,6 +91,19 @@ def actions_items(source: str | None = None, section: str | None = None,
                             include_done=include_done, q=(q or "").strip() or None,
                             needs_reply=needs_reply, order=order, limit=limit,
                             offset=offset)
+
+
+@router.get("/api/actions/items/{item_id:path}/recipients")
+def actions_item_recipients(item_id: str) -> dict:
+    """Who an email reply would go to: ``{to, cc}`` (reply-all default)."""
+    from aiforge_core.actions import reply
+    it = store.get(item_id)
+    if it is None:
+        raise HTTPException(404, "no such item")
+    if it.get("source") != "email":
+        return {"to": [], "cc": []}
+    to, cc = reply.reply_lists(it)
+    return {"to": to, "cc": cc}
 
 
 @router.get("/api/actions/items/{item_id:path}")
@@ -169,7 +186,8 @@ def actions_item_reply(item_id: str, body: _ReplyBody) -> dict:
                 "hint": "send {\"confirm\": true} to post this reply"}
     if store.get(item_id) is None:
         raise HTTPException(404, "no such item")
-    return reply.send(item_id, body.text, to=body.to)
+    return reply.send(item_id, body.text, to=body.to, cc=body.cc,
+                      reply_all=body.reply_all)
 
 
 @router.post("/api/actions/mark-seen")

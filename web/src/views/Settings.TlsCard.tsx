@@ -53,7 +53,7 @@ export default function TlsCard() {
         including passwords and tokens. Adding the CA above is always the better fix.
       </div>
       <label className="row small" style={{ gap: 6, alignItems: 'center' }}>
-        <input type="checkbox" disabled={busy || st.env_insecure_all} checked={allOff}
+        <input type="checkbox" style={{ width: 'auto', margin: 0 }} disabled={busy || st.env_insecure_all} checked={allOff}
                onChange={e => save({ insecure_all: e.target.checked })} />{' '}
         <strong>Don&apos;t verify TLS certificates (all connections)</strong>
       </label>
@@ -70,7 +70,7 @@ export default function TlsCard() {
       <div className="small" style={{ marginTop: 10, fontWeight: 600 }}>Or only for:</div>
       {SCOPES.map(s => (
         <label key={s.key} className="row small" style={{ gap: 6, alignItems: 'center' }}>
-          <input type="checkbox" disabled={busy || allOff} checked={allOff || !!st.scopes?.[s.key]}
+          <input type="checkbox" style={{ width: 'auto', margin: 0 }} disabled={busy || allOff} checked={allOff || !!st.scopes?.[s.key]}
                  onChange={e => save({ scopes: { [s.key]: e.target.checked } })} />{' '}
           {s.label}
         </label>

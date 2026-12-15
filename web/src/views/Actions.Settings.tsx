@@ -83,6 +83,7 @@ export function SettingsDrawer({ open, onClose, status, onSaved }: Props) {
         my_handles: s.my_handles || [],
       };
       if (s.ai_enrich !== undefined) body.ai_enrich = s.ai_enrich;
+      if (s.draft_accept_deadlines !== undefined) body.draft_accept_deadlines = s.draft_accept_deadlines;
       if (s.mail_sort) body.mail_sort = { folder_names: s.mail_sort.folder_names, auto_sort_mail: s.mail_sort.auto_sort_mail };
       const fresh = await actionsApi.saveSettings(body);
       setS(fresh);
@@ -181,6 +182,9 @@ export function SettingsDrawer({ open, onClose, status, onSaved }: Props) {
                 <Switch on={!!s.flag_important_mail} label="Flag important mail" onChange={v => set('flag_important_mail', v)} /></div>
               <div className="act-toggle"><span>Notify me when something waits &gt; 24 h</span>
                 <Switch on={(s.notify_waiting_h ?? 0) > 0} label="Notify on long waits" onChange={v => set('notify_waiting_h', v ? 24 : 0)} /></div>
+              <div className="act-toggle"><span>AI drafts may agree to deadlines the item asks for</span>
+                <Switch on={s.draft_accept_deadlines !== false} label="Drafts may agree to asked deadlines"
+                        onChange={v => set('draft_accept_deadlines', v)} /></div>
               <div className="act-toggle"><span>Skip bots and automated mail</span>
                 <Switch on={!!s.skip_bots} label="Skip bots" onChange={v => set('skip_bots', v)} /></div>
             </div>

@@ -142,6 +142,8 @@ export interface ActionSettings {
   notify_waiting_h?: number;
   skip_bots?: boolean;
   ai_enrich?: boolean;
+  /** AI drafts may say yes to a deadline the item itself asks for. */
+  draft_accept_deadlines?: boolean;
   /** Extra names / e-mails that mean "me" (used when a lookup fails). */
   my_handles?: string[];
   sources: Record<string, Record<string, unknown> & { enabled?: boolean }>;
@@ -270,10 +272,14 @@ export const actionsApi = {
       body: JSON.stringify(instructions ? { tone, instructions } : { tone }),
     }),
   /** Posts the reply in the source. Call ONLY after the user confirmed. */
-  reply: (id: string, text: string) =>
-    j<{ ok: boolean; url?: string; error?: string }>(`/actions/items/${enc(id)}/reply`, {
-      method: 'POST', headers: JSON_HDR, body: JSON.stringify({ text, confirm: true }),
+  reply: (id: string, text: string, opts: { cc?: string[] } = {}) =>
+    j<{ ok: boolean; url?: string; error?: string; to?: string[]; cc?: string[] }>(`/actions/items/${enc(id)}/reply`, {
+      method: 'POST', headers: JSON_HDR,
+      body: JSON.stringify(opts.cc ? { text, cc: opts.cc, confirm: true } : { text, confirm: true }),
     }),
+  /** Email only: who a reply goes to (sender) and who is copied (reply-all). */
+  recipients: (id: string) =>
+    j<{ to: string[]; cc: string[] }>(`/actions/items/${enc(id)}/recipients`),
   mailSortPreview: (body: { folders?: string[]; since_days?: number; folder_names?: Partial<Record<MailSortTarget, string>> } = {}) =>
     j<MailSortPreview>('/actions/mail-sort/preview', {
       method: 'POST', headers: JSON_HDR, body: JSON.stringify(body),

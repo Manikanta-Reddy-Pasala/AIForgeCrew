@@ -238,3 +238,7 @@
 .act-src-problem { font-size: var(--fs-xs); color: var(--warn, #b7791f); }
 .act-src-problem.err { color: var(--danger, #c53030); }
 .act-hint.warn { color: var(--warn, #b7791f); }
+
+/* email reply recipients (To + reply-all Cc) */
+.act-rcpt { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 2px; }
+.act-rcpt .act-chip.off { opacity: .5; text-decoration: line-through; }

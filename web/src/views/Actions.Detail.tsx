@@ -44,6 +44,10 @@ export function DetailPanel({ it, onClose, onDone, onSnooze, onTask, onItemUpdat
   const [enriching, setEnriching] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [sending, setSending] = useState(false);
+  // Email reply-all: the sender is To, everyone else on the message is Cc.
+  const [rcpt, setRcpt] = useState<{ to: string[]; cc: string[] } | null>(null);
+  const [ccOn, setCcOn] = useState<string[]>([]);
+  const [replyAll, setReplyAll] = useState(true);
   const replyRef = useRef<HTMLTextAreaElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
 
@@ -54,6 +58,17 @@ export function DetailPanel({ it, onClose, onDone, onSnooze, onTask, onItemUpdat
     bodyRef.current?.scrollTo({ top: 0 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [it.id]);
+  useEffect(() => {
+    setRcpt(null); setCcOn([]); setReplyAll(true);
+    if (it.source !== 'email' || !replyable) return;
+    let live = true;
+    actionsApi.recipients(it.id)
+      .then(r => { if (live) { setRcpt(r); setCcOn(r.cc); } })
+      .catch(() => { /* older server: plain reply to the sender */ });
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [it.id]);
+  const ccSend = rcpt ? (replyAll ? ccOn : []) : undefined;
   // Draft arrives later (enrich finished) and the user has not typed yet.
   useEffect(() => {
     if (it.ai?.draft_reply) setDraft(cur => cur || it.ai?.draft_reply || '');
@@ -92,7 +107,7 @@ export function DetailPanel({ it, onClose, onDone, onSnooze, onTask, onItemUpdat
   async function send() {
     setSending(true);
     try {
-      const r = await actionsApi.reply(it.id, draft.trim());
+      const r = await actionsApi.reply(it.id, draft.trim(), ccSend ? { cc: ccSend } : {});
       if (!r.ok) { toast.error(`Not sent: ${r.error || 'unknown error'}`); return; }
       setConfirmOpen(false);
       toast.success(
@@ -341,6 +356,30 @@ export function DetailPanel({ it, onClose, onDone, onSnooze, onTask, onItemUpdat
                   {drafting === 'instr' ? <span className="act-spin" /> : '✦'} Draft</button>
               </form>
             )}
+            {rcpt && (
+              <div className="act-rcpt xs">
+                <div><span className="muted">To:</span> {rcpt.to.join(', ') || '—'}</div>
+                {rcpt.cc.length > 0 && (
+                  <div className="row tight" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+                    <label className="row tight" style={{ alignItems: 'center', whiteSpace: 'nowrap', gap: 4 }}>
+                      <input type="checkbox" style={{ width: 'auto', margin: 0 }} checked={replyAll} onChange={e => setReplyAll(e.target.checked)} />
+                      Reply all · Cc:
+                    </label>
+                    {rcpt.cc.map(a => {
+                      const on = ccOn.includes(a);
+                      return (
+                        <button type="button" key={a} disabled={!replyAll}
+                                className={`chip act-chip${on && replyAll ? '' : ' off'}`}
+                                title={on ? 'Click to leave out' : 'Click to copy again'}
+                                onClick={() => setCcOn(cur => (on ? cur.filter(x => x !== a) : [...cur, a]))}>
+                          {a} {on ? '×' : '+'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
             <div className="xs muted" style={{ margin: '4px 0 8px' }}>Nothing is sent until you confirm.</div>
             <div className="row tight">
               {!aiMissing && (
@@ -389,7 +428,10 @@ export function DetailPanel({ it, onClose, onDone, onSnooze, onTask, onItemUpdat
         <div className="act-scrim center" {...backdrop(() => !sending && setConfirmOpen(false))}>
           <div className="act-confirm" role="dialog" aria-modal="true" aria-label="Confirm send">
             <h3>Send this reply?</h3>
-            <div className="xs muted">To: <b style={{ color: 'var(--fg-0)' }}>{sendTarget}</b></div>
+            <div className="xs muted">To: <b style={{ color: 'var(--fg-0)' }}>{rcpt?.to.length ? `${rcpt.to.join(', ')} (same thread)` : sendTarget}</b></div>
+            {ccSend && ccSend.length > 0 && (
+              <div className="xs muted">Cc: <b style={{ color: 'var(--fg-0)' }}>{ccSend.join(', ')}</b></div>
+            )}
             {it.url && <div className="xs muted" style={{ wordBreak: 'break-all' }}>{it.url}</div>}
             <pre className="act-confirm-text">{draft.trim()}</pre>
             <div className="row tight" style={{ justifyContent: 'flex-end' }}>

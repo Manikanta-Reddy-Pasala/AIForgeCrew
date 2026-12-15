@@ -465,10 +465,14 @@ def _get_context(run_id: str) -> Any:
         # (and fetching) after the agent has looked at it.
         proxy = _proxies.get(run_id) or _start_proxy(run_id)
         _proxies[run_id] = proxy
+        # Saved logins (opt-in, Settings → Browser): yesterday's cookies.
+        from . import browser_logins
+        saved = browser_logins.load_state()
         ctx = _browser.new_context(
             service_workers="block",
             proxy={"server": f"http://127.0.0.1:{proxy.port}",
-                   "username": proxy.username, "password": proxy.password})
+                   "username": proxy.username, "password": proxy.password},
+            **({"storage_state": saved} if saved else {}))
         _console[run_id] = []
         page = ctx.new_page()
         _attach_listeners(page, run_id)
@@ -495,6 +499,8 @@ def destroy_context(run_id: str) -> None:
     pair = _contexts.pop(run_id, None)
     if pair is not None:
         ctx, _page = pair
+        from . import browser_logins
+        browser_logins.save_from(ctx)       # no-op unless saved logins are on
         try:
             ctx.close()
         except Exception:  # noqa: BLE001 — best-effort cleanup
@@ -575,9 +581,14 @@ def browse(
         return {"ok": False, "error": "browser_launch_failed",
                 "detail": str(exc)[:300]}
     try:
-        return handler(page, args)
+        out = handler(page, args)
     except Exception as exc:  # noqa: BLE001
         emit("Browse", {"action": "error", "command": command,
                         "error": str(exc)[:300]})
         return {"ok": False, "error": "browser_op_failed",
                 "command": command, "detail": str(exc)[:300]}
+    # Keep a login as soon as it happens (a run can end without "close").
+    if command in ("goto", "click", "mouse_click", "key_press", "fill", "type"):
+        from . import browser_logins
+        browser_logins.save_from(_ctx)
+    return out

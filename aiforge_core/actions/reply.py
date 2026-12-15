@@ -15,9 +15,10 @@ Confluence writes go out inside ``egress.system_write`` — the user reviewed
 and confirmed this text, it is not a model-chosen write; the host must still
 be a configured, writable integration host. Email goes out inside
 ``egress.confirmed_email_send``: that one send counts as attended, and only
-to the thread's original participants (``detail.reply.to``; without a reply
-block, the sender). Any other recipient is refused here, and again by the
-egress check itself.
+to the thread's participants: the sender (``detail.reply.to``) and, for a
+reply-all (the default), everyone else on the message being answered as Cc
+(its To + Cc, minus the user's own addresses). Any other recipient is refused
+here, and again by the egress check itself.
 
 On success the item is marked done and ``detail.replied = {at, url}``.
 """
@@ -140,18 +141,11 @@ def _re(subject: str) -> str:
     return s if re.match(r"^(re|aw|sv)\s*:", s, re.I) else f"Re: {s}".strip()
 
 
-def participants(item: dict) -> "list[str]":
-    """Who a reply to this email item may go to: the thread's original
-    participants as the source recorded them (``detail.reply.to``), else the
-    sender. Bare lower-cased addresses."""
+def _clean(vals) -> "list[str]":
     from email.utils import getaddresses
-    d = item.get("detail") or {}
-    rp = d.get("reply") if isinstance(d.get("reply"), dict) else {}
-    raw = rp.get("to") or d.get("reply_to") or d.get("from") \
-        or (item.get("author") or {}).get("email")
-    if not raw:
+    if not vals:
         return []
-    vals = raw if isinstance(raw, (list, tuple)) else [raw]
+    vals = vals if isinstance(vals, (list, tuple)) else [vals]
     out: list[str] = []
     for _, a in getaddresses([str(v) for v in vals if v]):
         a = a.strip().lower()
@@ -160,30 +154,75 @@ def participants(item: dict) -> "list[str]":
     return out
 
 
-def _email(item: dict, text: str, to_override=None) -> dict:
+def my_addresses() -> "set[str]":
+    """The user's own mail addresses (the email source's identity + aliases):
+    never put in To / Cc of the user's own reply."""
+    from aiforge_core.actions import settings
+    mine = set()
+    ident = store.source_meta("email").get("identity") or {}
+    mine.update(_clean(ident.get("emails") or []))
+    mine.update(_clean(settings.source("email").get("aliases") or []))
+    mine.update(_clean(settings.get().get("my_handles") or []))
+    return mine
+
+
+def reply_lists(item: dict) -> "tuple[list[str], list[str]]":
+    """Reply-all: ``(to, cc)``. To = the sender (``detail.reply.to``); Cc =
+    everyone else on the message being answered (its To + Cc), minus the
+    user's own addresses and anyone already in To."""
+    d = item.get("detail") or {}
+    rp = d.get("reply") if isinstance(d.get("reply"), dict) else {}
+    to = _clean(rp.get("to") or d.get("reply_to") or d.get("from")
+                or (item.get("author") or {}).get("email"))
+    mine = my_addresses()
+    to = [a for a in to if a not in mine] or to
+    cc = [a for a in _clean(list(d.get("to") or []) + list(d.get("cc") or []))
+          if a not in mine and a not in to]
+    return to, cc
+
+
+def participants(item: dict) -> "list[str]":
+    """Every address a reply to this email item may go to: the sender plus
+    the To / Cc of the message being answered (never the user's own).
+    Bare lower-cased addresses."""
+    to, cc = reply_lists(item)
+    return to + [a for a in cc if a not in to]
+
+
+def _email(item: dict, text: str, to_override=None, cc_override=None,
+           reply_all: bool = True) -> dict:
     d = item.get("detail") or {}
     rp = d.get("reply") if isinstance(d.get("reply"), dict) else {}
     allowed = participants(item)
     if not allowed:
         return {"ok": False, "error": "no address to reply to on this item"}
-    to = allowed
-    if to_override:
-        from email.utils import getaddresses
-        vals = to_override if isinstance(to_override, (list, tuple)) else [to_override]
-        want = [a.strip().lower() for _, a in getaddresses([str(v) for v in vals if v])
-                if a and "@" in a]
-        bad = [a for a in want if a not in allowed] or ([] if want else ["(none)"])
+    to, cc = reply_lists(item)
+    if not reply_all:
+        cc = []
+    for name, override in (("to", to_override), ("cc", cc_override)):
+        if override is None:
+            continue
+        want = _clean(override)
+        bad = [a for a in want if a not in allowed]
+        if name == "to" and not want:
+            bad = bad or ["(none)"]
         if bad:
             return {"ok": False, "error": "recipient_not_in_thread",
                     "hint": ("a reply from the Actions page can only go to the "
                              f"thread's participants ({', '.join(allowed)}); "
                              f"refused: {', '.join(bad)}")}
-        to = want
+        if name == "to":
+            to = want
+        else:
+            cc = want
+    cc = [a for a in cc if a not in to]
     subject = _re(rp.get("subject") or item.get("title") or "")
     in_reply_to = rp.get("in_reply_to") or d.get("message_id") or ""
     refs = rp.get("references") or ([in_reply_to] if in_reply_to else [])
     args = {"to": to[0] if len(to) == 1 else list(to), "subject": subject,
             "body": text}
+    if cc:
+        args["cc"] = list(cc)
     fn = _email_send_fn()
     how = email_threading(fn) if in_reply_to else None
     from aiforge_core.net import egress
@@ -198,17 +237,21 @@ def _email(item: dict, text: str, to_override=None) -> dict:
         r = {"ok": bool(r)}
     if not r.get("ok"):
         return r
-    return {"ok": True, "url": item.get("url") or None, "threaded": bool(how)}
+    return {"ok": True, "url": item.get("url") or None, "threaded": bool(how),
+            "to": list(to), "cc": list(cc)}
 
 
 _SENDERS = {"jira": _jira, "confluence": _confluence, "email": _email}
 
 
-def send(item_id: str, text: str, to=None) -> dict:
+def send(item_id: str, text: str, to=None, cc=None,
+         reply_all: "bool | None" = None) -> dict:
     """Post ``text`` as the reply. ``{ok, url?, item?}`` or ``{ok: False,
     error, hint?}``; unknown item → ``{"ok": False, "error": "not_found"}``.
     ``to`` (email only, optional) narrows the recipients; every address must
-    be one of :func:`participants`, else ``recipient_not_in_thread``."""
+    be one of :func:`participants`, else ``recipient_not_in_thread``.
+    ``reply_all`` (email, default True) copies everyone else on the message
+    being answered (Cc); ``cc`` narrows that list the same way."""
     item = store.get(item_id)
     if item is None:
         return {"ok": False, "error": "not_found"}
@@ -220,10 +263,15 @@ def send(item_id: str, text: str, to=None) -> dict:
     sender = _SENDERS.get(item.get("source") or "")
     if sender is None:
         return {"ok": False, "error": f"cannot reply to source {item.get('source')!r}"}
-    if to and item.get("source") != "email":
-        return {"ok": False, "error": "'to' applies to email replies only"}
+    is_mail = item.get("source") == "email"
+    if (to or cc is not None) and not is_mail:
+        return {"ok": False, "error": "'to' / 'cc' apply to email replies only"}
     try:
-        r = sender(item, text, to) if to else sender(item, text)
+        if is_mail:
+            r = sender(item, text, to or None, cc,
+                       True if reply_all is None else bool(reply_all))
+        else:
+            r = sender(item, text)
     except Exception as exc:  # noqa: BLE001 — report, never 500
         log.warning("actions reply %s failed: %s", item_id, exc)
         return {"ok": False, "error": str(exc) or exc.__class__.__name__}
@@ -236,7 +284,10 @@ def send(item_id: str, text: str, to=None) -> dict:
     store.patch_detail(item_id, {"replied": {"at": time.time(), "url": url}})
     it = store.set_state(item_id, "done")
     out = {"ok": True, "url": url, "item": it}
+    if is_mail:
+        out.update({"to": r.get("to") or [], "cc": r.get("cc") or []})
     return out
 
 
-__all__ = ["send", "email_threading", "participants"]
+__all__ = ["send", "email_threading", "participants", "reply_lists",
+           "my_addresses"]

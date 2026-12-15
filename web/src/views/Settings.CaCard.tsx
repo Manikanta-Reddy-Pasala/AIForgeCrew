@@ -17,6 +17,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api/client';
 import type { CaStatus } from '../api/client';
 import TlsCard from './Settings.TlsCard';
+import BrowserLoginsCard from './Settings.BrowserLoginsCard';
 
 const KIND_TINT: Record<string, string> = {
   root: '#2f855a', intermediate: '#2b6cb0', 'not a CA': '#b7791f',
@@ -184,6 +185,7 @@ export default function CaCard() {
                             marginTop: 8 }}>{err}</div>}
       {msg && <div style={{ fontSize: 12, marginTop: 8 }}>{msg}</div>}
       <TlsCard />
+      <BrowserLoginsCard />
     </div>
   );
 }

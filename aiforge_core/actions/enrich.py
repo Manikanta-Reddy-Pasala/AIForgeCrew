@@ -201,6 +201,69 @@ _GROUNDING = (
     "time unless the item or the instructions say exactly that. If something "
     "is unknown, leave it out or say it will be confirmed — never guess it.")
 
+# Setting ``draft_accept_deadlines`` (default on): when the item ASKS for
+# something by a deadline it states, the draft may say yes to THAT deadline,
+# in the item's own words. Still never a new / different / earlier one — and
+# :func:`ground_draft` still strips any date or time the item does not carry.
+_ACCEPT_DEADLINES = (
+    "Exception: when the item asks the user for something by a deadline that "
+    "is written in the item, the reply may agree to do it by THAT deadline, "
+    "using the item's own words for it (e.g. \"Yes, I'll have it ready by "
+    "Wednesday.\"). Never move, shorten or invent a deadline, and never agree "
+    "to one the item does not state.")
+
+
+_NO_DEADLINES = (
+    "Do not agree to ANY deadline, date or time, even one the item asks for: "
+    "acknowledge the request and say the timing will be confirmed (unless "
+    "the user's own instructions give a time).")
+
+
+def accept_deadlines() -> bool:
+    try:
+        from aiforge_core.actions import settings
+        return bool(settings.get().get("draft_accept_deadlines", True))
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _grounding() -> str:
+    """The grounding rule for a draft: with the deadline exception when the
+    user allows it (Scan settings → AI drafts may agree to asked deadlines),
+    else an explicit "agree to no deadline"."""
+    return _GROUNDING + " " + (_ACCEPT_DEADLINES if accept_deadlines()
+                               else _NO_DEADLINES)
+
+
+def guard_deadlines(text: "str | None", instructions: str,
+                    regenerate) -> "str | None":
+    """With ``draft_accept_deadlines`` OFF: a date / time in the draft that
+    the user's own instructions do not carry (even one the item asks for) →
+    regenerate once, then drop those sentences. ON: unchanged."""
+    if not text or accept_deadlines():
+        return text
+
+    def when_bad(t: str) -> list:
+        return [b for b in ungrounded(t, instructions or "")
+                if _WHEN_RE.fullmatch(b)]
+    bad = when_bad(text)
+    if not bad:
+        return text
+    note = ("STRICT: your draft agreed to " + ", ".join(repr(b) for b in bad[:6])
+            + ". " + _NO_DEADLINES)
+    again = None
+    try:
+        again = clean_draft(regenerate(note))
+    except Exception as exc:  # noqa: BLE001
+        log.info("actions draft: deadline regenerate failed: %s", exc)
+    if again and not when_bad(again):
+        return again
+    keep = [sent for sent in re.split(r"(?<=[.!?])\s+", again or text)
+            if not when_bad(sent)]
+    out = " ".join(keep).strip()
+    return out or None
+
+
 _SYSTEM = (
     "You help a busy person triage their work inbox (Jira, Confluence, email). "
     "Read ONE item and answer with STRICT JSON only — no prose, no markdown "
@@ -232,7 +295,8 @@ def build_messages(item: dict, *, identity: "dict | None" = None,
             + "\n\nITEM:\n" + item_text(item)
             + "\n\nReturn this JSON shape (options only when a decision is needed, "
               "at most 4; draft_reply without any sign-off or name):\n" + _SHAPE)
-    return [{"role": "system", "content": _SYSTEM},
+    system = _SYSTEM.replace(_GROUNDING, _grounding())
+    return [{"role": "system", "content": system},
             {"role": "user", "content": user}]
 
 
@@ -597,7 +661,8 @@ def enrich(item: dict) -> dict:
             return _call(_draft_messages(item, ai=res, note=note),
                          max_tokens=700, temperature=0.2)
 
-        res["draft_reply"] = ground_draft(res["draft_reply"], src, regen)
+        res["draft_reply"] = guard_deadlines(
+            ground_draft(res["draft_reply"], src, regen), "", regen)
     return res
 
 
@@ -721,7 +786,7 @@ def _draft_messages(item: dict, *, tone: str = "default", instructions: str = ""
         parts.append(f"The user's instructions for this reply: {instructions.strip()[:1000]}")
     parts.append("Reply with ONLY the message text: no subject line, no greeting "
                  "placeholder, no sign-off, no name, no quotes around it. "
-                 + _GROUNDING)
+                 + _grounding())
     if note:
         parts.append(note)
     return [{"role": "system", "content": "You write short work replies. "
@@ -744,6 +809,7 @@ def draft(item: dict, *, tone: str = "default", instructions: str = "") -> str:
         raise ValueError("the model returned an empty draft")
     text = ground_draft(text, _source_text(item, instructions),
                         lambda note: gen(note, 0.2))
+    text = guard_deadlines(text, instructions, lambda note: gen(note, 0.2))
     if not text:
         raise ValueError("the draft only contained details that are not in the "
                          "item — add them in the instructions")
