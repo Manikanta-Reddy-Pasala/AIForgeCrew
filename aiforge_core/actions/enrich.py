@@ -211,7 +211,7 @@ _SHAPE = """{
  "summary": "2-4 sentences: what this is and where it stands",
  "ask": "one line: what is expected from the user, or null",
  "reply_expected": true,
- "due": "a date/time only if the text states or clearly implies one, else null",
+ "due": "the deadline in the item's OWN words (e.g. \"before Tuesday sign-off\", \"by Wed\") — do not convert it to a calendar date; null when the item states none",
  "priority": "high|medium|low",
  "why": "one line: impact / why it matters",
  "key_points": ["up to 5 short facts"],
@@ -348,7 +348,8 @@ def _priority(v) -> str:
 _SIGNOFF = re.compile(
     r"(\n\s*(best|kind|warm)?\s*(regards|thanks|thank you|cheers|sincerely)[,!.]?\s*)"
     r"(\n.*)?$", re.I | re.S)
-_PLACEHOLDER = re.compile(r"\[(your|my)\s*name\]|<your name>|\{name\}", re.I)
+_PLACEHOLDER = re.compile(r"\[(your|my)\s*name\]|<your name>|\{name\}"
+                          r"|\[(?:insert|add|fill in|tbd|your)\b[^\]]*\]", re.I)
 
 
 def clean_draft(text) -> "str | None":
@@ -494,6 +495,12 @@ _WHEN_RE = re.compile(
     r"|noon|midnight"
     r")", re.I)
 _NUM_RE = re.compile(r"\d+(?:[.,:]\d+)*")
+_DAY_ALIASES = {
+    "monday": ("monday", "mon"), "tuesday": ("tuesday", "tue", "tues"),
+    "wednesday": ("wednesday", "wed"),
+    "thursday": ("thursday", "thu", "thur", "thurs"), "friday": ("friday", "fri"),
+    "saturday": ("saturday",), "sunday": ("sunday",)}
+_DAY_OF = {a: d for d, al in _DAY_ALIASES.items() for a in al}
 
 
 def _norm(t: str) -> str:
@@ -509,7 +516,13 @@ def ungrounded(text: str, source: str) -> "list[str]":
     bad: list[str] = []
     for m in _WHEN_RE.finditer(text or ""):
         ph = _norm(m.group(0))
-        if ph not in src and ph not in bad:
+        if ph in bad:
+            continue
+        day = _DAY_OF.get(ph)
+        if day is not None:      # "Wed" in the thread grounds "Wednesday" and back
+            if not any(re.search(rf"\b{a}\b", src) for a in _DAY_ALIASES[day]):
+                bad.append(ph)
+        elif ph not in src:
             bad.append(ph)
     for n in _NUM_RE.findall(text or ""):
         if n not in src_nums and n not in bad:

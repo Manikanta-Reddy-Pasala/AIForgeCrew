@@ -365,3 +365,13 @@ def test_enrich_draft_reply_is_grounded(monkeypatch):
     assert res["draft_reply"] == "Thanks Arjun. Yes, a backfill is needed."
     assert "Never add a commitment" in f.calls[0][0]["content"]
     assert len(f.calls) == 2
+
+
+def test_day_abbreviation_grounds_full_day_name_and_back():
+    src = "Please send 3 bullet points by Wed. Review is Thursday 14:00."
+    assert enrich.ungrounded("Bullets by Wednesday; see you Thu.", src) == []
+    assert enrich.ungrounded("Bullets by Friday.", src) == ["friday"]
+
+
+def test_insert_placeholder_line_is_dropped():
+    assert enrich.clean_draft("Thanks.\nThe answer: [insert decision here].") == "Thanks."
