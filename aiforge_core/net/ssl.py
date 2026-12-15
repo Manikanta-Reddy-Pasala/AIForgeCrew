@@ -154,7 +154,23 @@ def _port_of(url: str | None) -> int:
         return 443
 
 
-def insecure_context(url: str | None = None) -> ssl.SSLContext:
+def _tls_off(url: str | None, scope: str | None = None) -> bool:
+    """The operator's explicit "don't verify" (``net.tls``) for this call.
+    Never raises: a broken settings read must not break a connection."""
+    try:
+        from aiforge_core.net import tls
+        return tls.off_for_url(url, scope)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _unverified() -> ssl.SSLContext:
+    from aiforge_core.net import tls
+    return tls.unverified_context()
+
+
+def insecure_context(url: str | None = None,
+                     scope: str | None = None) -> ssl.SSLContext:
     """The context for an endpoint the operator marked as self-signed.
 
     It no longer disables verification, and the name is kept only because it is
@@ -179,7 +195,11 @@ def insecure_context(url: str | None = None) -> ssl.SSLContext:
     unreachable, or trust-on-first-use is off). That fails the connection with a
     certificate error rather than opening it, which is the correct direction for
     a fallback to fail in.
+
+    The explicit "Don't verify TLS" opt-in (``net.tls``) beats all of that.
     """
+    if _tls_off(url, scope):
+        return _unverified()
     bundle = ca_bundle()
     if bundle:
         try:
@@ -220,7 +240,7 @@ def web_tls_fallback_enabled() -> bool:
     return raw.strip().lower() not in _FALSEY
 
 
-def public_verifying_context() -> "ssl.SSLContext | None":
+def public_verifying_context(url: str | None = None) -> "ssl.SSLContext | None":
     """A VERIFYING context for arbitrary public-web traffic, honouring the
     operator's CA bundle.
 
@@ -230,8 +250,11 @@ def public_verifying_context() -> "ssl.SSLContext | None":
     nothing there and every page still came back through the unverified
     fallback. Returns None when no bundle is configured (the stdlib default is
     then exactly right), and NEVER relaxes verification: this is the verified
-    attempt.
+    attempt. The one exception is the operator's explicit "Don't verify TLS"
+    for web fetch (``net.tls`` scope ``web``, or global).
     """
+    if _tls_off(url, "web"):
+        return _unverified()
     bundle = ca_bundle()
     if not bundle:
         return None
@@ -298,7 +321,8 @@ def is_cert_error(exc: BaseException) -> bool:
             or "certificate has expired" in text)
 
 
-def context_for(url: str | None) -> ssl.SSLContext | None:
+def context_for(url: str | None,
+                scope: str | None = None) -> ssl.SSLContext | None:
     """Return the SSL context to pass to ``urlopen`` for ``url``.
 
     ``None`` for plain ``http://`` (and any non-https) URLs — urllib
@@ -313,6 +337,11 @@ def context_for(url: str | None) -> ssl.SSLContext | None:
     """
     if not url or not str(url).lower().startswith("https://"):
         return None
+
+    # The operator's explicit "Don't verify TLS" (global, or for the scope /
+    # the integration this host belongs to) wins over everything below.
+    if _tls_off(url, scope):
+        return _unverified()
 
     ca = ca_bundle()
     if ca:
@@ -331,7 +360,8 @@ def context_for(url: str | None) -> ssl.SSLContext | None:
     return _verifying_context()
 
 
-def httpx_verify(url: str | None = None, *, insecure_tls: bool = False):
+def httpx_verify(url: str | None = None, *, insecure_tls: bool = False,
+                 scope: str | None = None):
     """The ``verify`` value to hand an ``httpx.Client`` (and thus the OpenAI /
     instructor SDK) so those SDKs honour the EXACT SAME TLS policy litellm uses
     for the working client.complete path — otherwise a self-signed internal
@@ -339,10 +369,13 @@ def httpx_verify(url: str | None = None, *, insecure_tls: bool = False):
     path. Mirrors ``client.py``'s resolution: an explicit ``insecure_tls`` OR an
     auto-relaxed internal host → verification OFF (unless a CA bundle pins it);
     else the per-url context / CA bundle / default verify. Returns
-    True | <ssl.SSLContext>. httpx accepts both."""
+    True | <ssl.SSLContext>. httpx accepts both. False when the operator turned
+    verification off (``net.tls``)."""
+    if _tls_off(url, scope):
+        return False
     if (insecure_tls or auto_relax_internal(url)) and not ca_bundle():
         return insecure_context(url)        # verifying, pinned to that host
-    ctx = context_for(url)
+    ctx = context_for(url, scope)
     if ctx is not None:
         return ctx
     return ca_bundle() or True

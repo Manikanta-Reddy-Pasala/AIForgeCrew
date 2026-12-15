@@ -59,6 +59,12 @@ def _maybe_relax_tls(kwargs: dict, cfg: dict, api_base: str) -> None:
     if not str(api_base).lower().startswith("https://"):
         return
     from aiforge_core.llm import _ssl as _llm_ssl
+    if _llm_ssl.verify_off(api_base):
+        # The operator's explicit "Don't verify TLS" for model endpoints (or
+        # all): beats a CA bundle, by definition.
+        kwargs["ssl_verify"] = False
+        _disable_litellm_tls(api_base)
+        return
     if _llm_ssl.ca_bundle():
         return
     if not (cfg.get("insecure_tls") or not _llm_ssl._verify_enabled()

@@ -158,7 +158,10 @@ def _fetch(url: str) -> str:
     })
     # Public/arbitrary doc URL — keep stdlib default TLS verification
     # (the AIFORGE_LLM_SSL_VERIFY opt-out is scoped to internal hosts).
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    # ...unless the operator turned verification off for web fetch (net.tls).
+    from aiforge_core.net import tls as _tls
+    with urllib.request.urlopen(req, timeout=15,
+                                context=_tls.context_or_none("web", url=url)) as resp:
         return resp.read(2_000_000).decode("utf-8", "replace")
 
 

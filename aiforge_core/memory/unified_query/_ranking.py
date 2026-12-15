@@ -229,7 +229,7 @@ def _fetch_rerank_scores(url: str, query: str, hits: list[dict]) -> "list | None
     rerank_url = url.rstrip("/") + "/rerank"
     req = _ur.Request(rerank_url, data=body,
                       headers={"Content-Type": "application/json"})
-    with _ur.urlopen(req, timeout=_rerank_timeout(), context=_ssl_context_for(rerank_url)) as r:
+    with _ur.urlopen(req, timeout=_rerank_timeout(), context=_ssl_context_for(rerank_url, "llm")) as r:
         resp = _json.loads(r.read())
     if isinstance(resp, dict) and "scores" in resp:
         return resp["scores"]

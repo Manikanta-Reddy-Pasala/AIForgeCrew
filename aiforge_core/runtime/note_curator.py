@@ -189,7 +189,10 @@ def _link_dead(url: str) -> bool:
     try:
         req = urllib.request.Request(url, method="HEAD",
                                      headers={"User-Agent": "AIForgeCrew-NoteCurator/1.0"})
-        with urllib.request.urlopen(req, timeout=_LINK_TIMEOUT_S) as resp:
+        from aiforge_core.net import tls as _tls
+        with urllib.request.urlopen(
+                req, timeout=_LINK_TIMEOUT_S,
+                context=_tls.context_or_none("web", url=url)) as resp:
             return getattr(resp, "status", 200) in _DEAD_STATUSES
     except urllib.error.HTTPError as exc:
         return exc.code in _DEAD_STATUSES

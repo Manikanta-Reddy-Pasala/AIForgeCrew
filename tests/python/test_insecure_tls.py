@@ -67,10 +67,16 @@ def test_insecure_context_without_a_pin_still_verifies(monkeypatch):
         == ssl.CERT_REQUIRED
 
 
-def test_shim_reexports_insecure_context():
-    from aiforge_core.llm._ssl import insecure_context as b
-    from aiforge_core.net.ssl import insecure_context as a
-    assert a is b
+def test_shim_delegates_insecure_context_with_llm_scope(monkeypatch):
+    # The llm shim tags every call with the "llm" scope (net.tls), so it is a
+    # thin wrapper now rather than the same callable.
+    from aiforge_core.llm import _ssl as shim
+    from aiforge_core.net import ssl as nssl
+    seen = []
+    monkeypatch.setattr(nssl, "insecure_context",
+                        lambda url=None, scope=None: seen.append((url, scope)))
+    shim.insecure_context("https://chatai.internal/v1")
+    assert seen == [("https://chatai.internal/v1", "llm")]
 
 
 # ── _ensure_v1 respects operator-supplied paths ──────────────────────

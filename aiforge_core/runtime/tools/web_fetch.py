@@ -136,10 +136,16 @@ def _get(url: str, *, verified: list | None = None) -> str:
         # honour the response charset loosely; default utf-8
         return raw[:_FETCH_CAP].decode("utf-8", "replace")
 
+    from aiforge_core.net import tls as _tls
+    if _tls.off_for_url(url, "web"):
+        # The operator's explicit "Don't verify TLS" for web fetch (or all).
+        if verified is not None:
+            verified.append(False)
+        return _fetch(_tls.unverified_context())
     if verified is not None:
         verified.append(True)
     try:
-        return _fetch(_ssl_context_for(url))
+        return _fetch(_ssl_context_for(url, "web"))
     except Exception as exc:  # noqa: BLE001 — classified immediately below
         from aiforge_core.net.ssl import (
             insecure_context,

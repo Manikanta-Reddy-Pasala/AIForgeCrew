@@ -96,7 +96,7 @@ def test_an_unconfigured_confluence_reads_as_empty(client, store):
     body = client.get("/api/integrations/confluence").json()
     assert body == {"base_url": "", "user": "", "insecure_tls": False,
                     "has_token": False, "default_space": "",
-                    "env_managed": False}
+                    "env_managed": False, "tls_no_verify": False}
 
 
 def test_the_confluence_test_button_calls_the_client(client, monkeypatch):
@@ -186,7 +186,7 @@ def test_scan_settings_are_saved_and_read_back(client, store, kind, prefix):
                json={"base_url": "https://scan.internal/", "token": " tok \n"})
     body = client.get(f"/api/integrations/{kind}").json()
     assert body == {"base_url": "https://scan.internal", "has_token": True,
-                    "env_managed": False}
+                    "env_managed": False, "tls_no_verify": False}
     assert store[kind]["token"] == "tok"
     assert "token" not in body
 

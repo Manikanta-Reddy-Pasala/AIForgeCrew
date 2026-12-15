@@ -48,7 +48,7 @@ def health() -> dict:
         from aiforge_core.net.ssl import context_for as _ssl_context_for
         _lm_url = f"{LM_STUDIO_BASE_URL}/models"
         with urllib.request.urlopen(
-            _lm_url, timeout=3, context=_ssl_context_for(_lm_url)) as r:
+            _lm_url, timeout=3, context=_ssl_context_for(_lm_url, "llm")) as r:
             status["lm_studio"] = r.getcode() == 200
     except Exception:
         pass

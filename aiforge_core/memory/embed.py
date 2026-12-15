@@ -32,7 +32,7 @@ def _post(path: str, body: dict, timeout: float | None = None) -> dict:
         data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json"},
     )
-    ctx = _ssl_context_for(f"{SIDECAR_URL}{path}")
+    ctx = _ssl_context_for(f"{SIDECAR_URL}{path}", "llm")
     with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
         return json.loads(r.read().decode())
 

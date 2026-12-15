@@ -40,8 +40,14 @@ def test_http_returns_none():
     assert context_for("") is None
 
 
-def test_shim_reexports_same_callable():
-    assert ssl_shim.context_for is context_for
+def test_shim_delegates_with_llm_scope(monkeypatch):
+    # The llm shim tags its calls with the "llm" scope (net.tls).
+    from aiforge_core.net import ssl as nssl
+    seen = []
+    monkeypatch.setattr(nssl, "context_for",
+                        lambda url, scope=None: seen.append((url, scope)))
+    ssl_shim.context_for("https://x.internal/v1")
+    assert seen == [("https://x.internal/v1", "llm")]
 
 
 def test_default_verifies_internal_https():

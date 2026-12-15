@@ -134,7 +134,7 @@ def _post_json(url: str, payload: dict[str, Any]) -> dict[str, Any]:
         method="POST",
     )
     with urllib.request.urlopen(
-        req, timeout=_HTTP_TIMEOUT_S, context=_ssl_context_for(url)
+        req, timeout=_HTTP_TIMEOUT_S, context=_ssl_context_for(url, "mcp")
     ) as resp:
         raw = resp.read(_RESPONSE_CAP_BYTES + 1)
     truncated = len(raw) > _RESPONSE_CAP_BYTES

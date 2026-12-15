@@ -438,6 +438,17 @@ def _message_text(payload: dict) -> str:
             or (msg.get("reasoning_content") or "").strip())
 
 
+def _tls_verify(url: str):
+    """AIForge's TLS policy for the model endpoint (CA bundle, or the
+    operator's "Don't verify TLS" for model endpoints) when running inside
+    AIForge; httpx's default otherwise."""
+    try:
+        from aiforge_core.net import tls
+        return tls.httpx_verify("llm", url=url)
+    except Exception:  # noqa: BLE001 — standalone package: keep the default
+        return True
+
+
 def _post_summary(raw_body: bytes, headers: dict) -> str:
     """One request, one fresh client. Raises on any non-2xx."""
     import httpx
@@ -447,6 +458,7 @@ def _post_summary(raw_body: bytes, headers: dict) -> str:
     with httpx.Client(
         timeout=REQUEST_TIMEOUT_S,
         http2=False,
+        verify=_tls_verify(url),
         limits=httpx.Limits(max_keepalive_connections=0, max_connections=1),
     ) as c:
         r = c.post(url, content=raw_body, headers=headers)

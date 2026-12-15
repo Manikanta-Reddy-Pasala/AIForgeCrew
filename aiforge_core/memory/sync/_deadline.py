@@ -90,7 +90,9 @@ def client(timeout: float, deadline: float):
     """An ``httpx.Client`` bounded by ``deadline`` (a ``time.monotonic`` stamp)."""
     import httpx
 
-    http = httpx.HTTPTransport()
+    from aiforge_core.net import tls as _tls
+    # CA bundle, or the operator's "Don't verify TLS" for the memory service.
+    http = httpx.HTTPTransport(verify=_tls.httpx_verify("memory"))
     try:
         http._pool._network_backend = _DeadlineBackend(deadline)
     except AttributeError as exc:      # pragma: no cover — a future httpx layout

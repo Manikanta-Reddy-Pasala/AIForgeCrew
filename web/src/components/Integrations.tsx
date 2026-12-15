@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { integrationsApi } from '../api';
 import { TriggersCard } from './TriggersCard';
+import { TlsNoVerifyToggle, TlsOffBadge } from './TlsToggle';
 
 const inputStyle = { width: '100%', maxWidth: 460, padding: '6px 8px', fontSize: 13 };
 
@@ -23,6 +24,7 @@ export function ConfluenceCard() {
   const [user, setUser] = useState('');
   const [authMode, setAuthMode] = useState<'pat' | 'basic'>('pat');
   const [insecure, setInsecure] = useState(false);
+  const [noVerify, setNoVerify] = useState(false);
   const [hasToken, setHasToken] = useState(false);
   const [envManaged, setEnvManaged] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -33,6 +35,7 @@ export function ConfluenceCard() {
       setUser(c.user || '');
       setAuthMode(c.user ? 'basic' : 'pat');   // a stored user ⇒ basic was used
       setInsecure(!!c.insecure_tls);
+      setNoVerify(!!c.tls_no_verify);
       setHasToken(!!c.has_token);
       setEnvManaged(!!c.env_managed);
     }).catch(() => { /* endpoint may be absent on old API */ });
@@ -47,6 +50,7 @@ export function ConfluenceCard() {
         base_url: baseUrl.trim(),
         user: authMode === 'basic' ? user.trim() : '',
         insecure_tls: insecure,
+        tls_no_verify: noVerify,
         ...(token.trim() ? { token: token.trim() } : {}),
       });
       setHasToken(!!c.has_token);
@@ -76,7 +80,7 @@ export function ConfluenceCard() {
   return (
     <div style={{ marginTop: 6 }}>
       <div className="small muted" style={{ marginBottom: 8 }}>
-        <strong>Confluence</strong> (Server / Data Center) — chat tools to search, read,
+        <strong>Confluence</strong><TlsOffBadge on={noVerify} /> (Server / Data Center) — chat tools to search, read,
         create &amp; update pages. Writes go through the chat approval gate.
         {envManaged && <span style={{ color: 'var(--warn, #f59e0b)' }}> · currently set via env (overrides this form)</span>}
       </div>
@@ -103,9 +107,7 @@ export function ConfluenceCard() {
                    value={user} onChange={e => setUser(e.target.value)} />
           </label>
         )}
-        {/* TLS-verify toggle removed — integrations skip verification by
-            default (self-signed internal endpoints); set *_INSECURE_TLS=0 to
-            re-enable per service. */}
+        <TlsNoVerifyToggle checked={noVerify} onChange={setNoVerify} />
         <div className="row" style={{ gap: 8 }}>
           <button type="button" onClick={save} disabled={busy || !baseUrl.trim()}>Save</button>
           <button type="button" className="ghost" onClick={test} disabled={busy}>Test connection</button>
@@ -125,6 +127,7 @@ export function JiraCard() {
   const [user, setUser] = useState('');
   const [authMode, setAuthMode] = useState<'pat' | 'basic'>('pat');
   const [insecure, setInsecure] = useState(false);
+  const [noVerify, setNoVerify] = useState(false);
   const [hasToken, setHasToken] = useState(false);
   const [envManaged, setEnvManaged] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -135,6 +138,7 @@ export function JiraCard() {
       setUser(c.user || '');
       setAuthMode(c.user ? 'basic' : 'pat');   // a stored user ⇒ basic was used
       setInsecure(!!c.insecure_tls);
+      setNoVerify(!!c.tls_no_verify);
       setHasToken(!!c.has_token);
       setEnvManaged(!!c.env_managed);
     }).catch(() => { /* endpoint may be absent on old API */ });
@@ -149,6 +153,7 @@ export function JiraCard() {
         base_url: baseUrl.trim(),
         user: authMode === 'basic' ? user.trim() : '',
         insecure_tls: insecure,
+        tls_no_verify: noVerify,
         ...(token.trim() ? { token: token.trim() } : {}),
       });
       setHasToken(!!c.has_token);
@@ -178,7 +183,7 @@ export function JiraCard() {
   return (
     <div style={{ marginTop: 6 }}>
       <div className="small muted" style={{ marginBottom: 8 }}>
-        <strong>Jira</strong> (Server / Data Center) — chat tools to search, read,
+        <strong>Jira</strong><TlsOffBadge on={noVerify} /> (Server / Data Center) — chat tools to search, read,
         create, update &amp; comment on issues. Writes go through the chat approval gate.
         {envManaged && <span style={{ color: 'var(--warn, #f59e0b)' }}> · currently set via env (overrides this form)</span>}
       </div>
@@ -205,9 +210,7 @@ export function JiraCard() {
                    value={user} onChange={e => setUser(e.target.value)} />
           </label>
         )}
-        {/* TLS-verify toggle removed — integrations skip verification by
-            default (self-signed internal endpoints); set *_INSECURE_TLS=0 to
-            re-enable per service. */}
+        <TlsNoVerifyToggle checked={noVerify} onChange={setNoVerify} />
         <div className="row" style={{ gap: 8 }}>
           <button type="button" onClick={save} disabled={busy || !baseUrl.trim()}>Save</button>
           <button type="button" className="ghost" onClick={test} disabled={busy}>Test connection</button>
@@ -227,6 +230,7 @@ export function GitlabCard() {
   const [project, setProject] = useState('');
   const [oauth, setOauth] = useState(false);
   const [insecure, setInsecure] = useState(false);
+  const [noVerify, setNoVerify] = useState(false);
   const [hasToken, setHasToken] = useState(false);
   const [envManaged, setEnvManaged] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -237,6 +241,7 @@ export function GitlabCard() {
       setProject(c.project || '');
       setOauth(!!c.oauth);
       setInsecure(!!c.insecure_tls);
+      setNoVerify(!!c.tls_no_verify);
       setHasToken(!!c.has_token);
       setEnvManaged(!!c.env_managed);
     }).catch(() => { /* endpoint may be absent on old API */ });
@@ -250,6 +255,7 @@ export function GitlabCard() {
         project: project.trim(),
         oauth,
         insecure_tls: insecure,
+        tls_no_verify: noVerify,
         ...(token.trim() ? { token: token.trim() } : {}),
       });
       setHasToken(!!c.has_token);
@@ -277,7 +283,7 @@ export function GitlabCard() {
   return (
     <div style={{ marginTop: 6 }}>
       <div className="small muted" style={{ marginBottom: 8 }}>
-        <strong>GitLab</strong> (self-managed / SaaS) — chat tools to search, read,
+        <strong>GitLab</strong><TlsOffBadge on={noVerify} /> (self-managed / SaaS) — chat tools to search, read,
         create, update &amp; comment on issues. Writes go through the chat approval gate.
         {envManaged && <span style={{ color: 'var(--warn, #f59e0b)' }}> · currently set via env (overrides this form)</span>}
       </div>
@@ -299,9 +305,7 @@ export function GitlabCard() {
           <input type="checkbox" checked={oauth} onChange={e => setOauth(e.target.checked)} />{' '}
           Token is OAuth (send as Bearer instead of PRIVATE-TOKEN)
         </label>
-        {/* TLS-verify toggle removed — integrations skip verification by
-            default (self-signed internal endpoints); set *_INSECURE_TLS=0 to
-            re-enable per service. */}
+        <TlsNoVerifyToggle checked={noVerify} onChange={setNoVerify} />
         <div className="row" style={{ gap: 8 }}>
           <button type="button" onClick={save} disabled={busy || !baseUrl.trim()}>Save</button>
           <button type="button" className="ghost" onClick={test} disabled={busy}>Test connection</button>
@@ -335,12 +339,14 @@ function ScanCard({ kind }: Readonly<{ kind: 'sonar' | 'blackduck' }>) {
   const [baseUrl, setBaseUrl] = useState('');
   const [token, setToken] = useState('');
   const [hasToken, setHasToken] = useState(false);
+  const [noVerify, setNoVerify] = useState(false);
   const [envManaged, setEnvManaged] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     integrationsApi.getScan(kind).then(c => {
       setBaseUrl(c.base_url || '');
+      setNoVerify(!!c.tls_no_verify);
       setHasToken(!!c.has_token);
       setEnvManaged(!!c.env_managed);
     }).catch(() => { /* endpoint may be absent on old API */ });
@@ -351,6 +357,7 @@ function ScanCard({ kind }: Readonly<{ kind: 'sonar' | 'blackduck' }>) {
     try {
       const c = await integrationsApi.setScan(kind, {
         base_url: baseUrl.trim(),
+        tls_no_verify: noVerify,
         ...(token.trim() ? { token: token.trim() } : {}),
       });
       setHasToken(!!c.has_token);
@@ -381,7 +388,7 @@ function ScanCard({ kind }: Readonly<{ kind: 'sonar' | 'blackduck' }>) {
   return (
     <div style={{ marginTop: 6 }}>
       <div className="small muted" style={{ marginBottom: 8 }}>
-        <strong>{text.name}</strong> — {text.about}
+        <strong>{text.name}</strong><TlsOffBadge on={noVerify} /> — {text.about}
         {envManaged && <span style={{ color: 'var(--warn, #f59e0b)' }}> · currently set via env (overrides this form)</span>}
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 460 }}>
@@ -394,6 +401,7 @@ function ScanCard({ kind }: Readonly<{ kind: 'sonar' | 'blackduck' }>) {
                  placeholder={hasToken ? '•••••• (leave blank to keep)' : 'paste a token'}
                  value={token} onChange={e => setToken(e.target.value)} />
         </label>
+        <TlsNoVerifyToggle checked={noVerify} onChange={setNoVerify} />
         <div className="row" style={{ gap: 8 }}>
           <button type="button" onClick={save} disabled={busy || !baseUrl.trim()}>Save</button>
           <button type="button" className="ghost" onClick={test} disabled={busy}>Test connection</button>
@@ -420,6 +428,7 @@ export function EmailCard() {
   const [imapUser, setImapUser] = useState('');
   const [imapPassword, setImapPassword] = useState('');
   const [imapSsl, setImapSsl] = useState(true);
+  const [noVerify, setNoVerify] = useState(false);
   const [hasSmtpPw, setHasSmtpPw] = useState(false);
   const [hasImapPw, setHasImapPw] = useState(false);
   const [envManaged, setEnvManaged] = useState(false);
@@ -436,6 +445,7 @@ export function EmailCard() {
       setImapPort(c.imap_port || 993);
       setImapUser(c.imap_user || '');
       setImapSsl(c.imap_ssl !== false);
+      setNoVerify(!!c.tls_no_verify);
       setHasSmtpPw(!!c.has_smtp_password);
       setHasImapPw(!!c.has_imap_password);
       setEnvManaged(!!c.env_managed);
@@ -451,6 +461,7 @@ export function EmailCard() {
         smtp_starttls: smtpStarttls,
         imap_host: imapHost.trim(), imap_port: imapPort,
         imap_user: imapUser.trim(), imap_ssl: imapSsl,
+        tls_no_verify: noVerify,
         ...(smtpPassword.trim() ? { smtp_password: smtpPassword.trim() } : {}),
         ...(imapPassword.trim() ? { imap_password: imapPassword.trim() } : {}),
       });
@@ -484,7 +495,7 @@ export function EmailCard() {
   return (
     <div style={{ marginTop: 6 }}>
       <div className="small muted" style={{ marginBottom: 8 }}>
-        <strong>Email</strong> (SMTP / IMAP) — chat &amp; agent tools to send and read
+        <strong>Email</strong><TlsOffBadge on={noVerify} /> (SMTP / IMAP) — chat &amp; agent tools to send and read
         mail on your own provider. Sends go through the chat approval gate.
         {envManaged && <span style={{ color: 'var(--warn, #f59e0b)' }}> · currently set via env (overrides this form)</span>}
       </div>
@@ -538,6 +549,8 @@ export function EmailCard() {
           <input type="checkbox" checked={imapSsl} onChange={e => setImapSsl(e.target.checked)} />{' '}
           Use IMAP over SSL (port 993)
         </label>
+        <TlsNoVerifyToggle checked={noVerify} onChange={setNoVerify}
+          label="Don't verify TLS certificate (insecure) — SMTP and IMAP" />
 
         <div className="row" style={{ gap: 8 }}>
           <button type="button" onClick={save} disabled={busy || (!smtpHost.trim() && !imapHost.trim())}>Save</button>

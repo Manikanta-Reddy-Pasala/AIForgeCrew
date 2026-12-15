@@ -63,7 +63,12 @@ def served_models(base_url: str, api_key: str = "",
         )
         _t = timeout_s if timeout_s is not None else _float_env(
             "AIFORGE_LLM_MODELS_TIMEOUT_S", 5.0)
-        with urllib.request.urlopen(req, timeout=_t) as resp:
+        # Same TLS policy as the chat calls (CA bundle, "Don't verify TLS"
+        # for model endpoints) — the stdlib default ignored both.
+        from aiforge_core.llm._ssl import context_for as _ctx_for
+        _ctx = _ctx_for(f"{url}/models")       # None for plain http
+        _kw = {"context": _ctx} if _ctx is not None else {}
+        with urllib.request.urlopen(req, timeout=_t, **_kw) as resp:
             body = json.loads(resp.read())
         data = body.get("data") if isinstance(body, dict) else None
         if isinstance(data, list):

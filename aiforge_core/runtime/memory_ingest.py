@@ -153,7 +153,10 @@ def _fetch_url(url: str) -> str:
     req = urllib.request.Request(url, headers={"User-Agent": "aiforge-ingest"})
     # Arbitrary user-supplied ingest source — keep stdlib default TLS
     # verification (the AIFORGE_LLM_SSL_VERIFY opt-out is internal-only).
-    with urllib.request.urlopen(req, timeout=20) as r:
+    # ...unless the operator turned verification off for web fetch (net.tls).
+    from aiforge_core.net import tls as _tls
+    with urllib.request.urlopen(req, timeout=20,
+                                context=_tls.context_or_none("web", url=url)) as r:
         # Re-guard the post-redirect URL before consuming the body.
         final = getattr(r, "url", None)
         if final and final != url:

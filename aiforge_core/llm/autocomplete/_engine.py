@@ -242,11 +242,14 @@ _CLIENT_LOCK = threading.Lock()
 
 def _client(base: str, insecure: bool):
     import httpx
-    from aiforge_core.llm._ssl import context_for, insecure_context
+    from aiforge_core.llm._ssl import context_for, insecure_context, verify_off
     # One keep-alive client per event loop and host: a client is bound to the
     # loop it was first used on.
     loop = asyncio.get_running_loop()
-    key = (id(loop), base.split("/")[2] if "://" in base else base, insecure)
+    # verify_off in the key: toggling "Don't verify TLS" in Settings must not
+    # keep serving a client built under the old setting.
+    key = (id(loop), base.split("/")[2] if "://" in base else base, insecure,
+           verify_off(base))
     with _CLIENT_LOCK:
         hit = _CLIENTS.get(key)
         if hit is not None and hit[0] is loop and not hit[1].is_closed:

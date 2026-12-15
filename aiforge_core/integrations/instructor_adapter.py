@@ -202,7 +202,7 @@ def _build_metered_client(base_url: str, timeout_s, role, model, provider,
         import httpx
         from aiforge_core.net.ssl import httpx_verify
         from aiforge_core.llm.user_agent import user_agent
-        return httpx.Client(verify=httpx_verify(base_url),
+        return httpx.Client(verify=httpx_verify(base_url, scope="llm"),
                             timeout=timeout_s or 120,
                             headers={"User-Agent": user_agent()},
                             event_hooks=_event_hooks(role, model, provider,

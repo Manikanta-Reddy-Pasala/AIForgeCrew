@@ -50,7 +50,11 @@ def _gh_get(path: str) -> Any:
     )
     # Public GitHub API — always full TLS verification (the
     # AIFORGE_LLM_SSL_VERIFY opt-out is scoped to internal hosts only).
-    with urllib.request.urlopen(req, timeout=15) as resp:
+    # The operator's explicit "Don't verify TLS" for GitHub (or all) applies.
+    from aiforge_core.net import tls as _tls
+    with urllib.request.urlopen(
+            req, timeout=15,
+            context=_tls.context_or_none("github", url=req.full_url)) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 

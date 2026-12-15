@@ -122,7 +122,14 @@ def ssl_context(insecure_tls: bool, ca_bundle: str = "", url: str = ""):
       nobody had authenticated — the flag meant "this host is self-signed", and
       it now does what that should have meant all along.
     * otherwise → None, meaning urllib's own default verification.
+
+    Above all of these: the operator's explicit "Don't verify TLS certificate"
+    for this integration (or globally) — see ``net.tls`` — returns an
+    UNVERIFIED context. ``url`` is how the integration is identified.
     """
+    from aiforge_core.net import tls as _tls
+    if _tls.off_for_url(url or None):
+        return _tls.unverified_context()
     if ca_bundle:
         try:
             return ssl.create_default_context(cafile=ca_bundle)
@@ -222,8 +229,15 @@ def http_request(method: str, url: str, *, headers: dict,
     except urllib.error.HTTPError as exc:
         return _http_error_envelope(exc, capture_headers)
     except (OSError, ValueError) as exc:
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": _transport_error(exc, url)}
     return _http_success_envelope(raw, body_cap, parse_json)
+
+
+def _transport_error(exc: BaseException, url: str) -> str:
+    """The error text for a failed connection — a certificate failure says
+    how to fix it (CA bundle, or the integration's "Don't verify TLS")."""
+    from aiforge_core.net import tls as _tls
+    return _tls.friendly_error(exc, url=url)
 
 
 class _StripAuthOnCrossHostRedirect(urllib.request.HTTPRedirectHandler):
@@ -287,7 +301,7 @@ def http_get_bytes(url: str, *, headers: dict, timeout: int = 20,
     except urllib.error.HTTPError as exc:
         return {"ok": False, "error": f"http {exc.code}"}
     except (OSError, ValueError) as exc:
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": _transport_error(exc, url)}
     if len(raw) > cap:
         return {"ok": False, "error": "too_large", "limit": cap}
     return {"ok": True, "bytes": raw}

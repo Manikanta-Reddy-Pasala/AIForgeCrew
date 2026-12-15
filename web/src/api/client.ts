@@ -40,6 +40,17 @@ export type ResponseLanguage = {
  *  "ui" for one saved from this screen, or "" when there is none — an env-set
  *  bundle wins, so the screen says so instead of pretending the box is
  *  editable. */
+/** Settings → Network: the explicit "Don't verify TLS certificates" switch
+ *  (net.tls). `scopes` are the service scopes; `integrations` mirror the
+ *  per-integration checkboxes (saved on each integration card). */
+export type TlsStatus = {
+  insecure_all: boolean;
+  env_insecure_all: boolean;
+  scopes: Record<string, boolean>;
+  integrations: Record<string, boolean>;
+  ca_bundle: string;
+};
+
 export type CaStatus = {
   configured: boolean;
   source: string;
@@ -105,6 +116,12 @@ export const api = {
   // editing a unit file and restarting, which is why "CERTIFICATE_VERIFY_
   // FAILED" used to be a dead end for anyone without shell access.
   ca: () => j<CaStatus>('/runtime/ca'),
+  tls: () => j<TlsStatus>('/runtime/tls'),
+  setTls: (body: { insecure_all?: boolean; scopes?: Record<string, boolean> }) =>
+    j<TlsStatus & { ok: boolean }>('/runtime/tls', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
   addCa: (pem: string) =>
     j<CaStatus & { ok: boolean; count: number }>('/runtime/ca', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },

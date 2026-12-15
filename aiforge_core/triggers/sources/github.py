@@ -63,6 +63,9 @@ class GithubSource(Source):
         # estate CA when one is configured — never the insecure default the
         # internal integrations use.
         from aiforge_core.runtime.tools import _http_integration as _h
+        from aiforge_core.net import tls as _tls
+        if _tls.off_for_url(self.base(), "github"):
+            return _tls.unverified_context()     # operator's explicit opt-in
         try:
             return _h.ssl_context(False, _h._shared_ca(), self.base())
         except ValueError:

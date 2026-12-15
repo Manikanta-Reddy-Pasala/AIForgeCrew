@@ -37,9 +37,14 @@ def _open_web_response(req, url: str):
         public_verifying_context,
         web_tls_fallback_allowed_for,
     )
+    from aiforge_core.net import tls as _tls
+    if _tls.off_for_url(url, "web"):
+        # The operator's explicit "Don't verify TLS" for web fetch (or all).
+        return urllib.request.urlopen(req, timeout=_fetch_timeout_s(),
+                                      context=_tls.unverified_context()), True
     try:
         return urllib.request.urlopen(req, timeout=_fetch_timeout_s(),
-                                      context=public_verifying_context()), False
+                                      context=public_verifying_context(url)), False
     except Exception as exc:  # noqa: BLE001 — classified right here
         if not (is_cert_error(exc) and web_tls_fallback_allowed_for(url)):
             raise

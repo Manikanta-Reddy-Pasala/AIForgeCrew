@@ -127,7 +127,10 @@ def _url_block(url: str) -> str:
         except SSRFBlocked as exc:
             if exc.kind != "dns":
                 return f"@{url} → (blocked: {exc})"
-        with urllib.request.urlopen(url, timeout=15) as r:  # noqa: S310
+        from aiforge_core.net import tls as _tls
+        with urllib.request.urlopen(  # noqa: S310
+                url, timeout=15,
+                context=_tls.context_or_none("web", url=url)) as r:
             data = r.read(_MAX_URL).decode("utf-8", "replace")
         return f"@{url} (url):\n{data}"
     except Exception as exc:  # noqa: BLE001

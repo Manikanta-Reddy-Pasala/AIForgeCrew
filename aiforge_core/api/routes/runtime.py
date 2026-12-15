@@ -38,6 +38,8 @@ from .runtime_net import router as _runtime_net_router
 router = APIRouter()
 # Endpoints that live in runtime_net.py, served on this router.
 router.include_router(_runtime_net_router)
+from .runtime_tls import router as _runtime_tls_router  # noqa: E402
+router.include_router(_runtime_tls_router)   # Settings → Network: TLS verify
 
 
 @router.get("/api/runtime/token_usage")

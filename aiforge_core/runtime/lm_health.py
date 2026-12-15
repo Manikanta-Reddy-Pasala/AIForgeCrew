@@ -33,7 +33,7 @@ def _probe(url: str, timeout: float = 3.0) -> bool:
         req = urllib.request.Request(models_url,
                                       headers={"User-Agent": _ua()})
         with urllib.request.urlopen(
-            req, timeout=timeout, context=_ssl_context_for(models_url)
+            req, timeout=timeout, context=_ssl_context_for(models_url, "llm")
         ) as resp:
             return resp.status == 200
     except OSError:

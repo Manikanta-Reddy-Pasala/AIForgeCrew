@@ -1,16 +1,16 @@
 import { j } from './core';
 
 export type ConfluenceCfg = {
-  base_url: string; user: string; insecure_tls: boolean;
+  base_url: string; user: string; insecure_tls: boolean; tls_no_verify?: boolean;
   has_token: boolean; env_managed: boolean;
 };
 
 export type GitlabCfg = {
-  base_url: string; project: string; oauth: boolean; insecure_tls: boolean;
+  base_url: string; project: string; oauth: boolean; insecure_tls: boolean; tls_no_verify?: boolean;
   has_token: boolean; env_managed: boolean;
 };
 
-export type ScanCfg = { base_url: string; has_token: boolean; env_managed: boolean };
+export type ScanCfg = { base_url: string; has_token: boolean; env_managed: boolean; tls_no_verify?: boolean };
 export type ScanKind = 'sonar' | 'blackduck';
 
 export type EmailCfg = {
@@ -18,6 +18,7 @@ export type EmailCfg = {
   smtp_starttls: boolean;
   imap_host: string; imap_port: number; imap_user: string; imap_ssl: boolean;
   has_smtp_password: boolean; has_imap_password: boolean; env_managed: boolean;
+  tls_no_verify?: boolean;
 };
 
 export type TriggerSource = 'jira' | 'gitlab' | 'github';
@@ -64,7 +65,7 @@ export const triggersApi = {
 
 export const integrationsApi = {
   getConfluence: () => j<ConfluenceCfg>('/integrations/confluence'),
-  setConfluence: (cfg: { base_url?: string; token?: string; user?: string; insecure_tls?: boolean }) =>
+  setConfluence: (cfg: { base_url?: string; token?: string; user?: string; insecure_tls?: boolean; tls_no_verify?: boolean }) =>
     j<ConfluenceCfg>('/integrations/confluence', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -75,7 +76,7 @@ export const integrationsApi = {
       '/integrations/confluence/test', { method: 'POST' }),
 
   getJira: () => j<ConfluenceCfg>('/integrations/jira'),
-  setJira: (cfg: { base_url?: string; token?: string; user?: string; insecure_tls?: boolean }) =>
+  setJira: (cfg: { base_url?: string; token?: string; user?: string; insecure_tls?: boolean; tls_no_verify?: boolean }) =>
     j<ConfluenceCfg>('/integrations/jira', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -86,7 +87,7 @@ export const integrationsApi = {
       '/integrations/jira/test', { method: 'POST' }),
 
   getGitlab: () => j<GitlabCfg>('/integrations/gitlab'),
-  setGitlab: (cfg: { base_url?: string; token?: string; project?: string; oauth?: boolean; insecure_tls?: boolean }) =>
+  setGitlab: (cfg: { base_url?: string; token?: string; project?: string; oauth?: boolean; insecure_tls?: boolean; tls_no_verify?: boolean }) =>
     j<GitlabCfg>('/integrations/gitlab', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -97,7 +98,7 @@ export const integrationsApi = {
       '/integrations/gitlab/test', { method: 'POST' }),
 
   getScan: (kind: ScanKind) => j<ScanCfg>(`/integrations/${kind}`),
-  setScan: (kind: ScanKind, cfg: { base_url?: string; token?: string }) =>
+  setScan: (kind: ScanKind, cfg: { base_url?: string; token?: string; tls_no_verify?: boolean }) =>
     j<ScanCfg>(`/integrations/${kind}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -112,7 +113,7 @@ export const integrationsApi = {
     smtp_host?: string; smtp_port?: number; smtp_user?: string; smtp_password?: string;
     smtp_from?: string; smtp_starttls?: boolean;
     imap_host?: string; imap_port?: number; imap_user?: string; imap_password?: string;
-    imap_ssl?: boolean;
+    imap_ssl?: boolean; tls_no_verify?: boolean;
   }) =>
     j<EmailCfg>('/integrations/email', {
       method: 'PUT',

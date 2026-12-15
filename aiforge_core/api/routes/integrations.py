@@ -16,11 +16,41 @@ from aiforge_core.api._shared import env_truthy as _env_truthy
 router = APIRouter()
 
 
+def _tls_get(stored: dict) -> dict:
+    """The integration's "Don't verify TLS certificate" flag (``net.tls``).
+    ``tls_no_verify`` — NOT the older ``insecure_tls``, which means "pin this
+    endpoint's certificate" and still verifies."""
+    return {"tls_no_verify": bool(stored.get("tls_no_verify"))}
+
+
+def _tls_patch(patch: dict, body) -> dict:
+    v = getattr(body, "tls_no_verify", None)
+    if v is not None:
+        patch["tls_no_verify"] = bool(v)
+    return patch
+
+
+def _friendly(result: dict, scope: str) -> dict:
+    """A certificate failure in a Test-connection result says how to fix it."""
+    if not isinstance(result, dict):
+        return result
+    from aiforge_core.net import tls
+    for key in ("error", "detail"):
+        if isinstance(result.get(key), str):
+            result[key] = tls.friendly_error(result[key], scope)
+    for side in ("smtp", "imap"):
+        sub = result.get(side)
+        if isinstance(sub, dict) and isinstance(sub.get("error"), str):
+            sub["error"] = tls.friendly_error(sub["error"], scope)
+    return result
+
+
 class _ConfluenceCfg(BaseModel):
     base_url: str | None = None
     token: str | None = None       # write-only; omitted on read
     user: str | None = None
     insecure_tls: bool | None = None
+    tls_no_verify: bool | None = None   # "Don't verify TLS certificate" (net.tls)
     default_space: str | None = None   # auto-applied when a call omits `space`
 
 
@@ -34,6 +64,7 @@ def integrations_confluence_get() -> dict:
         "base_url": os.environ.get("CONFLUENCE_BASE_URL") or stored.get("base_url", ""),
         "user": os.environ.get("CONFLUENCE_USER") or stored.get("user", ""),
         "insecure_tls": bool(stored.get("insecure_tls")),
+        **_tls_get(stored),
         "has_token": env_token or bool(stored.get("token")),
         "default_space": os.environ.get("CONFLUENCE_DEFAULT_SPACE")
         or stored.get("default_space", ""),
@@ -57,7 +88,7 @@ def integrations_confluence_set(body: _ConfluenceCfg) -> dict:
         patch["default_space"] = body.default_space.strip()
     if body.token:                       # only overwrite when a new token is given
         patch["token"] = body.token.strip()
-    integrations.set_("confluence", patch)
+    integrations.set_("confluence", _tls_patch(patch, body))
     return integrations_confluence_get()
 
 
@@ -65,7 +96,7 @@ def integrations_confluence_set(body: _ConfluenceCfg) -> dict:
 def integrations_confluence_test() -> dict:
     """Live connectivity + auth check against the configured Confluence."""
     from aiforge_core.runtime.tools.confluence import confluence_test
-    return confluence_test()
+    return _friendly(confluence_test(), "confluence")
 
 
 class _JiraCfg(BaseModel):
@@ -73,6 +104,7 @@ class _JiraCfg(BaseModel):
     token: str | None = None       # write-only; omitted on read
     user: str | None = None
     insecure_tls: bool | None = None
+    tls_no_verify: bool | None = None
     default_project: str | None = None  # auto-applied when a call omits `project`
 
 
@@ -86,6 +118,7 @@ def integrations_jira_get() -> dict:
         "base_url": os.environ.get("JIRA_BASE_URL") or stored.get("base_url", ""),
         "user": os.environ.get("JIRA_USER") or stored.get("user", ""),
         "insecure_tls": bool(stored.get("insecure_tls")),
+        **_tls_get(stored),
         "has_token": env_token or bool(stored.get("token")),
         "default_project": os.environ.get("JIRA_DEFAULT_PROJECT")
         or stored.get("default_project", ""),
@@ -109,7 +142,7 @@ def integrations_jira_set(body: _JiraCfg) -> dict:
         patch["default_project"] = body.default_project.strip()
     if body.token:                       # only overwrite when a new token is given
         patch["token"] = body.token.strip()
-    integrations.set_("jira", patch)
+    integrations.set_("jira", _tls_patch(patch, body))
     return integrations_jira_get()
 
 
@@ -117,7 +150,7 @@ def integrations_jira_set(body: _JiraCfg) -> dict:
 def integrations_jira_test() -> dict:
     """Live connectivity + auth check against the configured Jira."""
     from aiforge_core.runtime.tools.jira import jira_test
-    return jira_test()
+    return _friendly(jira_test(), "jira")
 
 
 class _GitlabCfg(BaseModel):
@@ -126,6 +159,7 @@ class _GitlabCfg(BaseModel):
     project: str | None = None     # default project (id or "group/proj")
     oauth: bool | None = None      # token sent as Bearer instead of PRIVATE-TOKEN
     insecure_tls: bool | None = None
+    tls_no_verify: bool | None = None
 
 
 @router.get("/api/integrations/gitlab")
@@ -139,6 +173,7 @@ def integrations_gitlab_get() -> dict:
         "project": os.environ.get("GITLAB_PROJECT") or stored.get("project", ""),
         "oauth": bool(stored.get("oauth")),
         "insecure_tls": bool(stored.get("insecure_tls")),
+        **_tls_get(stored),
         "has_token": env_token or bool(stored.get("token")),
         "env_managed": bool(os.environ.get("GITLAB_BASE_URL") or env_token),
     }
@@ -160,7 +195,7 @@ def integrations_gitlab_set(body: _GitlabCfg) -> dict:
         patch["insecure_tls"] = bool(body.insecure_tls)
     if body.token:                       # only overwrite when a new token is given
         patch["token"] = body.token.strip()
-    integrations.set_("gitlab", patch)
+    integrations.set_("gitlab", _tls_patch(patch, body))
     return integrations_gitlab_get()
 
 
@@ -168,12 +203,13 @@ def integrations_gitlab_set(body: _GitlabCfg) -> dict:
 def integrations_gitlab_test() -> dict:
     """Live connectivity + auth check against the configured GitLab."""
     from aiforge_core.runtime.tools.gitlab import gitlab_test
-    return gitlab_test()
+    return _friendly(gitlab_test(), "gitlab")
 
 
 class _ScanCfg(BaseModel):
     base_url: str | None = None
     token: str | None = None       # write-only; omitted on read
+    tls_no_verify: bool | None = None   # "Don't verify TLS certificate" (net.tls)
 
 
 def _scan_get(name: str, prefix: str) -> dict:
@@ -186,6 +222,7 @@ def _scan_get(name: str, prefix: str) -> dict:
         "base_url": env_url or stored.get("base_url", ""),
         "has_token": env_token or bool(stored.get("token")),
         "env_managed": bool(env_url or env_token),
+        **_tls_get(stored),
     }
 
 
@@ -200,7 +237,7 @@ def _scan_set(name: str, prefix: str, body: _ScanCfg) -> dict:
         # No token has whitespace in it. A pasted line break inside one would
         # reach an HTTP header, and the refusal would quote the token back.
         patch["token"] = "".join(body.token.split())
-    integrations.set_(name, patch)
+    integrations.set_(name, _tls_patch(patch, body))
     return _scan_get(name, prefix)
 
 
@@ -218,7 +255,7 @@ def integrations_sonar_set(body: _ScanCfg) -> dict:
 def integrations_sonar_test() -> dict:
     """Live connectivity + token check against the configured SonarQube."""
     from aiforge_core.runtime.tools.sonar import sonar_test
-    return sonar_test()
+    return _friendly(sonar_test(), "sonar")
 
 
 @router.get("/api/integrations/blackduck")
@@ -235,7 +272,7 @@ def integrations_blackduck_set(body: _ScanCfg) -> dict:
 def integrations_blackduck_test() -> dict:
     """Live connectivity + token check against the configured Black Duck."""
     from aiforge_core.runtime.tools.blackduck import blackduck_test
-    return blackduck_test()
+    return _friendly(blackduck_test(), "blackduck")
 
 
 class _EmailCfg(BaseModel):
@@ -250,6 +287,7 @@ class _EmailCfg(BaseModel):
     imap_user: str | None = None
     imap_password: str | None = None   # write-only; omitted on read
     imap_ssl: bool | None = None
+    tls_no_verify: bool | None = None   # "Don't verify TLS certificate" (net.tls)
 
 
 @router.get("/api/integrations/email")
@@ -278,6 +316,7 @@ def integrations_email_get() -> dict:
         "has_smtp_password": env_smtp_pw or bool(stored.get("smtp_password")),
         "has_imap_password": env_imap_pw or bool(stored.get("imap_password")),
         "env_managed": env_managed,
+        **_tls_get(stored),
     }
 
 
@@ -303,7 +342,7 @@ def integrations_email_set(body: _EmailCfg) -> dict:
         patch["smtp_password"] = body.smtp_password
     if body.imap_password:
         patch["imap_password"] = body.imap_password
-    integrations.set_("email", patch)
+    integrations.set_("email", _tls_patch(patch, body))
     return integrations_email_get()
 
 
@@ -311,4 +350,4 @@ def integrations_email_set(body: _EmailCfg) -> dict:
 def integrations_email_test() -> dict:
     """Live connectivity + auth check against the configured SMTP/IMAP."""
     from aiforge_core.runtime.tools.email_tool import email_test
-    return email_test()
+    return _friendly(email_test(), "email")

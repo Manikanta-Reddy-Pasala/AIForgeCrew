@@ -68,7 +68,7 @@ def _ctx():
     hosts.
     """
     from aiforge_core.net.ssl import context_for
-    return context_for(_endpoint())
+    return context_for(_endpoint(), "llm")
 
 
 def embed(text: str) -> list[float]:

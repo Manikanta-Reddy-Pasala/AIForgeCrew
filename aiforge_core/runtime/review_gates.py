@@ -84,7 +84,9 @@ def _auto_pick_reviewer() -> str | None:
             f"{base}/models", method="GET",
             headers={"Authorization":
                      f"Bearer {getattr(endpoint, 'api_key', '') or 'na'}"})
-        with urllib.request.urlopen(req, timeout=3) as resp:
+        from aiforge_core.llm._ssl import context_for as _ctx_for
+        with urllib.request.urlopen(req, timeout=3,
+                                    context=_ctx_for(f"{base}/models")) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace")).get("data", [])
         loaded = [d.get("id", "") for d in data
                   if isinstance(d, dict) and d.get("id")]

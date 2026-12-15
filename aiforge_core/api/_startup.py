@@ -152,7 +152,8 @@ def _models_below_context(want: int) -> list[str]:
     base = os.environ.get("AIFORGE_LM_BASE_URL",
                           "http://127.0.0.1:1234/v1").rstrip("/")
     api0 = base.rsplit("/v1", 1)[0] + "/api/v0/models"
-    data = _j.loads(_u.urlopen(api0, timeout=8).read())
+    from aiforge_core.llm._ssl import context_for as _ctx_for
+    data = _j.loads(_u.urlopen(api0, timeout=8, context=_ctx_for(api0)).read())
     return [mid for m in data.get("data", [])
             if m.get("state") == "loaded"
             and (mid := m.get("id"))
