@@ -31,6 +31,7 @@ Config (env  ·  UI-store key):
     AIFORGE_IMAP_USER      · imap_user      login user (default = the SMTP login)
     AIFORGE_IMAP_PASSWORD  · imap_password  login password / app token
     AIFORGE_IMAP_SSL       · imap_ssl       "1" (default) ⇒ IMAP4_SSL · "0" ⇒ plain
+  AIFORGE_EMAIL_SAVE_SENT=0  no copy of sent mail in the Sent folder (needs IMAP)
   AIFORGE_EMAIL_DISABLE=1    master kill switch — both tools report disabled
 """
 from __future__ import annotations
@@ -226,12 +227,18 @@ def _send_error(exc: Exception, sender: str) -> str:
 
 
 def _build_message(c: dict, args: dict, to: list, cc: list) -> EmailMessage:
+    from email.utils import formatdate
+
+    from .email_save import new_id
     msg = EmailMessage()
     msg["From"] = c["from"]
-    msg["To"] = ", ".join(to)
+    if to:
+        msg["To"] = ", ".join(to)
     if cc:
         msg["Cc"] = ", ".join(cc)
     msg["Subject"] = str(args.get("subject") or "")
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = new_id(c["from"])       # the same on my own saved copy
     in_reply_to, references = _thread_headers(args)
     if in_reply_to:
         msg["In-Reply-To"] = in_reply_to
@@ -423,9 +430,10 @@ def email_send(args: dict, _cwd: str | None = None) -> dict:
             out["from"] = c["from"]
         if refused:
             out["not_delivered_to"] = sorted(refused)
-        return out
     except Exception as exc:  # noqa: BLE001 — never raise into the agent loop
         return {"ok": False, "error": _send_error(exc, c["from"])}
+    from .email_save import save_sent
+    return {**out, **save_sent(msg, bcc, c["host"])}
 
 
 # ─────────────────────────── read (IMAP) ────────────────────────────

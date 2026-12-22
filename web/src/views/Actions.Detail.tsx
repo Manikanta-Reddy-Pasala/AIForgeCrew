@@ -48,6 +48,7 @@ export function DetailPanel({ it, onClose, onDone, onSnooze, onTask, onItemUpdat
   const [enriching, setEnriching] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [sending, setSending] = useState(false);
+  const [saving, setSaving] = useState(false);
   // Email reply-all: the sender is To, everyone else on the message is Cc.
   const [rcpt, setRcpt] = useState<{ to: string[]; cc: string[] } | null>(null);
   const [ccOn, setCcOn] = useState<string[]>([]);
@@ -115,14 +116,24 @@ export function DetailPanel({ it, onClose, onDone, onSnooze, onTask, onItemUpdat
       if (!r.ok) { toast.error(`Not sent: ${r.error || 'unknown error'}`, { description: r.hint, duration: 15000 }); return; }
       setConfirmOpen(false);
       toast.success(
-        <span>{it.source === 'email' ? `Email sent to ${[...(r.to || []), ...(r.cc || [])].join(', ')}.` : `Reply posted to ${meta.label}.`}{' '}
+        <span>{it.source === 'email' ? `Email sent to ${[...(r.to || []), ...(r.cc || [])].join(', ')}.${r.saved_to ? ` Copy in ${r.saved_to}.` : ''}` : `Reply posted to ${meta.label}.`}{' '}
           {r.url && <a href={r.url} target="_blank" rel="noreferrer">Open it</a>}</span>,
       );
+      if (r.not_saved) toast.info(r.not_saved, { duration: 15000 });
       setDraft('');
       onDone();
     } catch (e) {
       toast.error(`Send failed: ${(e as Error).message}`);
     } finally { setSending(false); }
+  }
+
+  async function saveDraft() {
+    setSaving(true);
+    try {
+      const r = await actionsApi.saveDraft(it.id, draft.trim(), ccSend);
+      if (r.ok) toast.success(`Saved in ${r.saved_to}. Nothing was sent.`);
+      else toast.error(r.error || 'Draft not saved', { description: r.hint, duration: 15000 });
+    } catch (e) { toast.error(`Draft not saved: ${(e as Error).message}`); } finally { setSaving(false); }
   }
 
   function runSuggested(s: ActionAiSuggested) {
@@ -394,6 +405,12 @@ export function DetailPanel({ it, onClose, onDone, onSnooze, onTask, onItemUpdat
               <button type="button" disabled={!draft.trim()} onClick={() => setConfirmOpen(true)}>
                 <Icon.Send size={12} /> {it.source === 'email' ? 'Send email' : `Send to ${meta.label}`}
               </button>
+              {it.source === 'email' && (
+                <button type="button" className="ghost" disabled={!draft.trim() || saving} onClick={saveDraft}
+                        title="Save this reply in the Drafts folder of your mailbox">
+                  {saving ? <span className="act-spin" /> : null}Save to Drafts
+                </button>
+              )}
               <button type="button" className="ghost" disabled={!draft.trim()}
                       onClick={async () => { toast[(await copyToClipboard(draft)) ? 'success' : 'error']('Copied reply'); }}>
                 Copy

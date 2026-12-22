@@ -532,6 +532,9 @@ CATALOG: dict = {
     "email_read": ("Read or search emails via IMAP (subject, sender and text).",
                    {"query": "s", "limit": "i", "folder": "s",
                     "unseen_only": "b"}, ()),
+    "email_draft": ("Save an email in the mailbox's Drafts folder. Sends nothing.",
+                    {"to": "s", "subject": "s", "body": "s", "cc": "s", "bcc": "s",
+                     "html": "s"}, ("body",)),
     "email_trash": ("Move emails to the trash / Deleted Items folder, by keyword "
                     "(query: subject + sender; in_body also the text) or by uids "
                     "from email_read. undo = the id a call returned.",

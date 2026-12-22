@@ -189,8 +189,10 @@ def participants(item: dict) -> "list[str]":
     return to + [a for a in cc if a not in to]
 
 
-def _email(item: dict, text: str, to_override=None, cc_override=None,
-           reply_all: bool = True) -> dict:
+def _email_args(item: dict, text: str, to_override=None, cc_override=None,
+                reply_all: bool = True) -> dict:
+    """``{ok, args, in_reply_to, references, to, cc, allowed}`` for a reply in
+    the thread, or the refusal."""
     d = item.get("detail") or {}
     rp = d.get("reply") if isinstance(d.get("reply"), dict) else {}
     allowed = participants(item)
@@ -223,6 +225,17 @@ def _email(item: dict, text: str, to_override=None, cc_override=None,
             "body": text}
     if cc:
         args["cc"] = list(cc)
+    return {"ok": True, "args": args, "in_reply_to": in_reply_to, "references": refs,
+            "to": list(to), "cc": list(cc), "allowed": allowed}
+
+
+def _email(item: dict, text: str, to_override=None, cc_override=None,
+           reply_all: bool = True) -> dict:
+    m = _email_args(item, text, to_override, cc_override, reply_all)
+    if not m["ok"]:
+        return m
+    args, in_reply_to, refs, allowed = (m[k] for k in (
+        "args", "in_reply_to", "references", "allowed"))
     fn = _email_send_fn()
     how = email_threading(fn) if in_reply_to else None
     from aiforge_core.net import egress
@@ -238,7 +251,30 @@ def _email(item: dict, text: str, to_override=None, cc_override=None,
     if not r.get("ok"):
         return r
     return {"ok": True, "url": item.get("url") or None, "threaded": bool(how),
-            "to": list(to), "cc": list(cc)}
+            "to": m["to"], "cc": m["cc"],
+            **{k: r[k] for k in ("saved_to", "not_saved") if r.get(k)}}
+
+
+def save_draft(item_id: str, text: str, cc=None) -> dict:
+    """The reply as a draft in the mailbox's Drafts folder; nothing is sent
+    and the item stays open."""
+    from aiforge_core.net import egress
+    from aiforge_core.runtime.tools import email_save
+    item = store.get(item_id)
+    if item is None:
+        return {"ok": False, "error": "not_found"}
+    if item.get("source") != "email":
+        return {"ok": False, "error": "drafts are for email replies only"}
+    text = (text or "").strip()
+    if not text or len(text) > _MAX_TEXT:
+        return {"ok": False, "error": "empty reply" if not text else
+                f"reply too long (max {_MAX_TEXT} chars)"}
+    m = _email_args(item, text, None, cc)
+    if not m["ok"]:
+        return m
+    with egress.mailbox_write("reply draft (user clicked)"):
+        return email_save.email_draft({**m["args"], "in_reply_to": m["in_reply_to"],
+                                       "references": m["references"]})
 
 
 _SENDERS = {"jira": _jira, "confluence": _confluence, "email": _email}
@@ -286,8 +322,9 @@ def send(item_id: str, text: str, to=None, cc=None,
     out = {"ok": True, "url": url, "item": it}
     if is_mail:
         out.update({"to": r.get("to") or [], "cc": r.get("cc") or []})
+        out.update({k: r[k] for k in ("saved_to", "not_saved") if r.get(k)})
     return out
 
 
-__all__ = ["send", "email_threading", "participants", "reply_lists",
+__all__ = ["send", "save_draft", "email_threading", "participants", "reply_lists",
            "my_addresses"]

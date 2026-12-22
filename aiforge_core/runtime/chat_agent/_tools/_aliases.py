@@ -34,6 +34,8 @@ _ALIASES: dict = {
     "list_files": ("list_dir", _PATH),
     "email_search": ("email_read", {"search": "query", "keyword": "query"}),
     "search_email": ("email_read", {"search": "query", "keyword": "query"}),
+    "save_draft": ("email_draft", {}),
+    "email_save_draft": ("email_draft", {}),
     "email_delete": ("email_trash", {"keyword": "query"}),
     "email_move_to_trash": ("email_trash", {"keyword": "query"}),
 }

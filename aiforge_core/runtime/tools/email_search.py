@@ -115,12 +115,9 @@ def sent_from(srv) -> str:
     from collections import Counter
     from email.utils import parseaddr
 
-    from aiforge_core.actions.sources.email import SENT_NAMES
+    from .email_save import sent_folder
     ms = _sort()
-    folders = ms.list_folders(srv)
-    names = {n.lower() for n in SENT_NAMES}
-    sent = next((n for f, _d, n in folders if "\\sent" in f.split()), None) \
-        or next((n for _f, _d, n in folders if n.lower() in names), None)
+    sent = sent_folder(ms.list_folders(srv))
     if not sent or not ms._ok(srv.select(ms._q(sent), readonly=True)[0]):
         return ""
     uids = _uids(*srv.uid("SEARCH", "ALL"))

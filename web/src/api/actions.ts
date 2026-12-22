@@ -299,9 +299,14 @@ export const actionsApi = {
     }),
   /** Posts the reply in the source. Call ONLY after the user confirmed. */
   reply: (id: string, text: string, opts: { cc?: string[] } = {}) =>
-    j<{ ok: boolean; url?: string; error?: string; hint?: string; to?: string[]; cc?: string[] }>(`/actions/items/${enc(id)}/reply`, {
+    j<{ ok: boolean; url?: string; error?: string; hint?: string; to?: string[]; cc?: string[]; saved_to?: string; not_saved?: string }>(`/actions/items/${enc(id)}/reply`, {
       method: 'POST', headers: JSON_HDR,
       body: JSON.stringify(opts.cc ? { text, cc: opts.cc, confirm: true } : { text, confirm: true }),
+    }),
+  /** Email only: the reply into the mailbox's Drafts folder. Sends nothing. */
+  saveDraft: (id: string, text: string, cc?: string[]) =>
+    j<{ ok: boolean; error?: string; hint?: string; saved_to?: string }>(`/actions/items/${enc(id)}/save-draft`, {
+      method: 'POST', headers: JSON_HDR, body: JSON.stringify(cc ? { text, cc } : { text }),
     }),
   /** Email only: who a reply goes to (sender) and who is copied (reply-all). */
   recipients: (id: string) =>

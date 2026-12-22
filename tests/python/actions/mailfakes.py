@@ -109,6 +109,14 @@ class FakeMailServer:
         self._box(name)
         return "OK", [b"created"]
 
+    def append(self, q, flags, when, raw):
+        name = _unq(q)
+        if name not in self.boxes:
+            return "NO", [b"[TRYCREATE] no such mailbox"]
+        self.writes.append(("APPEND", name))
+        self.add(name, raw, flags.strip("()").split())
+        return "OK", [b"APPEND completed"]
+
     def subscribe(self, q):
         return "OK", [b""]
 

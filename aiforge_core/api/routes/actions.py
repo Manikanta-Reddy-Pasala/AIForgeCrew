@@ -13,6 +13,7 @@
 * ``POST /api/actions/items/{id}/enrich?force=1`` — AI summary etc. (sync)
 * ``POST /api/actions/items/{id}/draft``   — ``{"tone", "instructions"}`` → ``{"draft"}``
 * ``POST /api/actions/items/{id}/reply``   — ``{"text", "confirm": true, "to"?}``
+* ``POST /api/actions/items/{id}/save-draft`` — ``{"text", "cc"?}`` → Drafts folder
 * ``GET/POST /api/actions/mail-topics?window=today|7d`` — recent mail by topic
   (POST starts the AI pass in the background)
 * ``POST /api/actions/mail-sort/preview``  — ``{"folders"?, "since_days"?}`` (read-only)
@@ -190,6 +191,15 @@ def actions_item_reply(item_id: str, body: _ReplyBody) -> dict:
         raise HTTPException(404, "no such item")
     return reply.send(item_id, body.text, to=body.to, cc=body.cc,
                       reply_all=body.reply_all)
+
+
+@router.post("/api/actions/items/{item_id:path}/save-draft")
+def actions_item_save_draft(item_id: str, body: _ReplyBody) -> dict:
+    """The reply into the mailbox's Drafts folder (email); sends nothing."""
+    from aiforge_core.actions import reply
+    if store.get(item_id) is None:
+        raise HTTPException(404, "no such item")
+    return reply.save_draft(item_id, body.text, cc=body.cc)
 
 
 @router.post("/api/actions/mark-seen")

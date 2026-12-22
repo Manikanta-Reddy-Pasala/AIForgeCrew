@@ -359,6 +359,7 @@ export function describeStep(name: string, args: Args | undefined | null): strin
     case 'blackduck_report': return 'Reading the Black Duck result';
     case 'email_send': return 'Sending an email';
     case 'email_read': case 'email_search': return 'Reading email';
+    case 'email_draft': return 'Saving an email draft';
     case 'email_trash': return a.undo ? 'Moving emails back from the trash' : 'Moving emails to the trash';
     case 'committed': return 'Saved the changes as a commit';
     case 'mcp': return `Using ${s(a.server) || 'a connected'} tool${a.tool ? ' ' + s(a.tool) : ''}`;

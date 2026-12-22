@@ -171,6 +171,7 @@ from ._misc import (
     _t_email_send,
     _t_email_read,
     _t_email_trash,
+    _t_email_draft,
     _t_serve,
     _t_stop_service,
     _t_list_services,

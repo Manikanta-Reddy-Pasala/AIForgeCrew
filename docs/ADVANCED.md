@@ -209,6 +209,7 @@ and is never written to — the environment wins. Catalogue: `.env.example`.
 | `AIFORGE_UI_HOSTS` | `localhost,127.0.0.1` (+ `--host`) | sandbox: the names the UI is opened by; the allowlist route refuses any other Host/Origin (DNS rebinding). Add your public name if you open the UI through one |
 | `AIFORGE_SSH_EGRESS`, `AIFORGE_SSH_PORTS` | `allowlist`, `22` | sandbox: SSH out (ssh/scp/rsync/git@) — only to allowlisted hosts (default), any host (`any`) or none (`off`), on these ports |
 | `AIFORGE_MAIL_PORTS` | `25,465,587,993` | sandbox: ports the Email integration (SMTP/IMAP) may use, only to allowlisted hosts; add e.g. `143` or `2525` if your server needs it, `off` closes mail |
+| `AIFORGE_EMAIL_SAVE_SENT` | `1` | `0` = no copy of sent mail in the Sent folder (Gmail and Microsoft 365 save their own) |
 | `AIFORGE_SMTP_PLAIN` | — (off) | `1` = SMTP without encryption or login, for an internal relay (often port 25) |
 | `AIFORGE_EGRESS_ADMIN_TOKEN` | — (off) | sandbox: when set, changing the allowlist needs it |
 | `AIFORGE_EXTRAS` | — | optional Python extras |
