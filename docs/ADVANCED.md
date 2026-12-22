@@ -297,6 +297,8 @@ box still uses the open network.
   The Email integration's SMTP/IMAP uses the same exit (`AIFORGE_MAIL_PORTS`,
   25/465/587/993), always limited to allowlisted hosts: **add your SMTP and IMAP
   hosts to the allowlist**.
+  Email not working? `bash tools/email-doctor.sh` checks every step and says
+  what to fix.
 - **model**: a relay to the model endpoint and nothing else. run.sh points the
   box's model URL at it (`http://model:PORT/...`) and the relay at your real
   `AIFORGE_LM_BASE_URL` (TLS to an https endpoint); a loopback endpoint is
