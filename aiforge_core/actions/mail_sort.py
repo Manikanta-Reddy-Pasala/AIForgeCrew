@@ -26,6 +26,9 @@ env wins, else Settings → Integrations → Email; verified TLS, ``email`` scop
 * :func:`auto_sort` — called by the Email source after a scan when the owner
   turned ``auto_sort_mail`` on.
 
+The owner's ``keyword_rules`` (:func:`route`) send mail whose subject or sender
+has a keyword to a folder of their choice, ahead of the product folders.
+
 Writes run inside :func:`egress.mailbox_write` (the user clicked with
 ``confirm: true``, or the owner enabled auto-sort): own-mailbox writes only,
 no recipients; ``AIFORGE_EGRESS_OFF`` / ``AIFORGE_EMAIL_DISABLE`` still win.
@@ -55,6 +58,8 @@ BODY_PEEK = 2048
 SCAN_CAP = 20000            # headers examined per folder per run, newest first
 RUNS_KEPT = 50
 DEFAULT_MAX = 5000
+RULES_MAX = 100
+KW = "kw:"                  # target id of a keyword rule: "kw:<folder>"
 
 DEFAULTS: dict = {
     "enabled_targets": list(TARGETS),
@@ -62,6 +67,7 @@ DEFAULTS: dict = {
     "parent": "",
     "extra_rules": {t: {"senders": [], "domains": [], "subject_prefixes": []}
                     for t in TARGETS},
+    "keyword_rules": [],        # [{"keywords": [...], "folder": "...", "source": "any"}]
     "auto_sort_mail": False,
     "max_per_run": DEFAULT_MAX,
 }
@@ -90,6 +96,34 @@ def valid_folder_name(name: str) -> bool:
             and not any(c in n for c in "\r\n*%\""))
 
 
+def _clean_rules(v) -> "list[dict]":
+    """Valid keyword rules only: 1+ keyword of 2+ letters or digits, a folder."""
+    out: list[dict] = []
+    spelling: dict[str, str] = {}
+    for r in v if isinstance(v, (list, tuple)) else []:
+        if not isinstance(r, dict):
+            continue
+        kws = [k for k in _clean_list(r.get("keywords"))
+               if len(re.sub(r"[\W_]", "", k)) >= 2]
+        folder = str(r.get("folder") or "").strip()
+        if not kws or not valid_folder_name(folder):
+            continue
+        folder = spelling.setdefault(folder.lower(), folder)
+        src = str(r.get("source") or "any").strip().lower()
+        out.append({"keywords": kws, "folder": folder,
+                    "source": src if src in TARGETS else "any"})
+    return out[:RULES_MAX]
+
+
+def all_targets(cfg: dict) -> "list[str]":
+    """Keyword-rule targets first (they win), then the product ones."""
+    return list(dict.fromkeys(KW + r["folder"] for r in cfg["keyword_rules"])) + list(TARGETS)
+
+
+def _label(t: str) -> str:
+    return LABELS.get(t) or t.removeprefix(KW)
+
+
 def normalise(raw) -> dict:
     """``mail_sort`` settings: defaults ← stored (deep, per target)."""
     out = _copy.deepcopy(DEFAULTS)
@@ -113,6 +147,7 @@ def normalise(raw) -> dict:
                 for k in ("senders", "domains", "subject_prefixes"):
                     if k in r:
                         out["extra_rules"][t][k] = _clean_list(r[k])
+    out["keyword_rules"] = _clean_rules(raw.get("keyword_rules"))
     if "auto_sort_mail" in raw:
         out["auto_sort_mail"] = bool(raw["auto_sort_mail"])
     if "max_per_run" in raw:
@@ -198,12 +233,25 @@ def _host_related(domain: str, host: str) -> bool:
     return host == domain or host.endswith("." + domain) or domain.endswith("." + host)
 
 
+def _kw_re(keyword: str) -> str:
+    """Whole words: "PO" is not in "report". A trailing * matches any ending."""
+    k = keyword.strip()
+    tail = "" if k.endswith("*") else r"(?![^\W_])"
+    words = r"\s+".join(re.escape(w) for w in k.rstrip("*").split())
+    return r"(?<![^\W_])" + words + tail
+
+
 class Ctx:
     """What :func:`classify` needs besides the message."""
 
     def __init__(self, cfg: "dict | None" = None, hosts: "dict | None" = None):
         cfg = normalise(cfg or {})
-        self.enabled = set(cfg["enabled_targets"])
+        self.targets = set(cfg["enabled_targets"])
+        self.rules = [(re.compile("|".join(_kw_re(k) for k in r["keywords"]), re.I),
+                       r["source"], KW + r["folder"], r["keywords"])
+                      for r in cfg["keyword_rules"]]
+        # A rule for Jira mail needs Jira mail recognised, sorted or not.
+        self.enabled = self.targets | {s for _p, s, _t, _k in self.rules if s != "any"}
         self.extra = cfg["extra_rules"]
         self.hosts = hosts if hosts is not None else configured_hosts()
 
@@ -327,6 +375,18 @@ def classify(msg, ctx: "Ctx | None" = None) -> "tuple[str | None, str]":
         if t:
             return t, why
     return None, ""
+
+
+def route(msg, product: "str | None", ctx: Ctx) -> "tuple[str | None, str]":
+    """Where a message goes: the first keyword rule matching its subject or
+    sender, else its ``product`` folder (:func:`classify`'s answer)."""
+    if ctx.rules:
+        text = _dec(msg.get("Subject")) + "\n" + _dec(msg.get("From") or msg.get("Sender"))
+        for pat, source, target, _kws in ctx.rules:
+            m = pat.search(text) if source in ("any", product) else None
+            if m:
+                return target, f"your keyword: {m.group(0)}"
+    return (product, "") if product in ctx.targets else (None, "")
 
 
 def classify_body(text: str, ctx: Ctx) -> "str | None":
@@ -536,6 +596,24 @@ def _search(srv, since_days) -> "list[int]":
                    if x.isdigit()})
 
 
+def _rule_folder(name: str, *, parent: str, delim: str, prefix: str,
+                 folders: "list[tuple[str, str, str]]") -> str:
+    """A keyword rule's mailbox: an existing folder by that name (any case; a
+    trash name = the mailbox's own trash), else a new one like the others."""
+    from aiforge_core.runtime.tools.email_search import TRASH_NAMES, trash_folder
+    if delim and delim != "/":
+        name = name.replace("/", delim)
+    existing = [n for _f, _d, n in folders]
+    low = {e.lower(): e for e in existing}
+    if name.lower() in low:
+        return low[name.lower()]
+    if name.lower() in TRASH_NAMES:
+        trash = trash_folder(folders)
+        if trash:
+            return trash
+    return resolve_folder(name, parent=parent, delim=delim, prefix=prefix, existing=existing)
+
+
 def _scan_folder(srv, folder: str, ctx: Ctx, *, since_days, cap: int,
                  targets: "set[str]") -> "tuple[list[dict], int, list[str]]":
     """Classify the newest ``cap`` messages of the SELECTED folder.
@@ -544,7 +622,14 @@ def _scan_folder(srv, folder: str, ctx: Ctx, *, since_days, cap: int,
     uids = list(reversed(uids))[:cap]
     hits: list[dict] = []
     errors: list[str] = []
-    unknown: list[tuple[int, dict]] = []
+    unknown: list[tuple[int, dict, object]] = []
+
+    def add(row: dict, msg, product) -> None:
+        t, why = route(msg, product, ctx)
+        if t and t in targets:
+            row.update(target=t, reason=why or row["reason"])
+            hits.append(row)
+
     for i in range(0, len(uids), BATCH):
         chunk = uids[i:i + BATCH]
         try:
@@ -563,26 +648,27 @@ def _scan_folder(srv, folder: str, ctx: Ctx, *, since_days, cap: int,
                 t, why = classify(msg, ctx)
             except Exception:  # noqa: BLE001
                 continue
-            if not t:
+            if not t and not ctx.rules:
                 continue
             row = {"uid": uid, "target": t, "reason": why,
                    "message_id": (re.findall(r"<[^<>\s]+>", str(msg.get("Message-ID") or ""))
                                   or [""])[0],
                    "subject": _dec(msg.get("Subject"))[:200] or "(no subject)"}
             if t == "?":
-                unknown.append((uid, row))
-            elif t in targets:
-                hits.append(row)
-    for uid, row in unknown[:500]:
+                unknown.append((uid, row, msg))
+            else:
+                add(row, msg, t)
+    for n, (uid, row, msg) in enumerate(unknown):
+        if n >= 500:                # no more body peeks; keyword rules still apply
+            add(row, msg, None)
+            continue
         try:
             typ, data = srv.uid("FETCH", str(uid), f"(UID BODY.PEEK[TEXT]<0.{BODY_PEEK}>)")
             raw = next(iter(_parse_fetch(data).values()), (b"", ""))[0] if _ok(typ) else b""
         except Exception:  # noqa: BLE001
-            continue
-        t = classify_body(raw_body_text(raw), ctx)
-        if t and t in targets:
-            row.update(target=t, reason=row["reason"] + " + link in the body")
-            hits.append(row)
+            raw = b""
+        row["reason"] += " + link in the body"
+        add(row, msg, classify_body(raw_body_text(raw), ctx))
     hits.sort(key=lambda r: -r["uid"])
     return hits, len(uids), errors
 
@@ -658,12 +744,13 @@ def _source_folders(folders) -> "list[str]":
 
 
 def _want_targets(cfg: dict, targets) -> "set[str]":
-    en = set(cfg["enabled_targets"])
+    known = all_targets(cfg)
+    en = {t for t in known if t in cfg["enabled_targets"] or t.startswith(KW)}
     if targets is None:
         return en
     if isinstance(targets, str):
         targets = targets.split(",")
-    return {t for t in (str(x).strip() for x in targets) if t in TARGETS}
+    return {t for t in (str(x).strip() for x in targets) if t in known}
 
 
 def _layout(srv, cfg: dict, names: "dict | None") -> dict:
@@ -679,6 +766,9 @@ def _layout(srv, cfg: dict, names: "dict | None") -> dict:
             fn[t] = str(v).strip()
     full = {t: resolve_folder(fn[t], parent=cfg["parent"], delim=delim,
                               prefix=prefix, existing=existing) for t in TARGETS}
+    for r in cfg["keyword_rules"]:
+        full[KW + r["folder"]] = _rule_folder(r["folder"], parent=cfg["parent"], delim=delim,
+                                              prefix=prefix, folders=folders)
     return {"folders": folders, "delim": delim, "prefix": prefix,
             "existing": existing, "target_folders": full}
 
@@ -697,14 +787,15 @@ def preview(folders=None, since_days=None, *, targets=None, folder_names=None,
     want = _want_targets(cfg, targets)
     ctx = Ctx(cfg, hosts)
     srv = client.open()
-    out = {t: {"folder": "", "label": LABELS[t], "count": 0, "samples": [],
-               "enabled": t in want} for t in TARGETS}
+    every = all_targets(cfg)
+    out = {t: {"folder": "", "label": _label(t), "count": 0, "samples": [],
+               "enabled": t in want} for t in every}
     scanned, errors = 0, []
     caps: set[str] = set()
     try:
         caps = capabilities(srv)
         lay = _layout(srv, cfg, folder_names)
-        for t in TARGETS:
+        for t in every:
             out[t]["folder"] = lay["target_folders"][t]
             out[t]["exists"] = lay["target_folders"][t] in lay["existing"]
         skip = _excluded(lay["folders"], lay["target_folders"].values())
@@ -717,7 +808,7 @@ def preview(folders=None, since_days=None, *, targets=None, folder_names=None,
                 errors.append(f"{folder}: cannot open")
                 continue
             hits, n, errs = _scan_folder(srv, folder, ctx, since_days=since_days,
-                                         cap=SCAN_CAP, targets=set(TARGETS))
+                                         cap=SCAN_CAP, targets=set(every))
             scanned += n
             errors += errs
             for h in hits:
@@ -871,7 +962,7 @@ def _move_hits(srv, folder: str, hits: "list[dict]", lay: dict, mode: str,
         try:
             _ensure_folder(srv, dest, lay["existing"])
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"{LABELS[t]}: {exc}")
+            errors.append(f"{_label(t)}: {exc}")
             continue
         for i in range(0, len(rows), BATCH):
             if len(moves) >= budget:
@@ -943,7 +1034,7 @@ def apply(folders=None, since_days=None, *, targets=None, folder_names=None,
             finally:
                 _close(srv)
             run["moved"] = {t: sum(1 for m in run["moves"] if m["target"] == t)
-                            for t in TARGETS}
+                            for t in all_targets(cfg)}
             run["target_folders"] = dict(lay.get("target_folders") or {})
             if run["moves"]:
                 _record(run)
@@ -1080,9 +1171,13 @@ def auto_sort(srv, picks: "dict[str, list[dict]]", *, client, cfg: "dict | None"
                 run["mode"] = mode
                 lay = _layout(srv, cfg, None)
                 skip = _excluded(lay["folders"], lay["target_folders"].values())
-                want = set(cfg["enabled_targets"])
+                want = _want_targets(cfg, None)
+                # Moved before and in this folder again = the user put it back
+                # (undo, or by hand): leave it there.
+                back = {m.get("message_id") for r in _load_runs() for m in r.get("moves") or []}
                 for folder, rows in picks.items():
-                    rows = [r for r in rows if r.get("target") in want]
+                    rows = [r for r in rows if r.get("target") in want
+                            and not (r.get("message_id") and r["message_id"] in back)]
                     if not rows or folder.lower() in skip:
                         continue
                     typ, _ = srv.select(_q(folder), readonly=False)
@@ -1096,7 +1191,7 @@ def auto_sort(srv, picks: "dict[str, list[dict]]", *, client, cfg: "dict | None"
             except Exception as exc:  # noqa: BLE001
                 run["errors"].append(str(exc)[:300])
             run["moved"] = {t: sum(1 for m in run["moves"] if m["target"] == t)
-                            for t in TARGETS}
+                            for t in all_targets(cfg)}
             if run["moves"]:
                 _record(run)
             return {"ok": not run["errors"], "run_id": run["run_id"] if run["moves"] else None,
@@ -1106,5 +1201,5 @@ def auto_sort(srv, picks: "dict[str, list[dict]]", *, client, cfg: "dict | None"
 
 
 __all__ = ["TARGETS", "DEFAULTS", "Ctx", "classify", "classify_body", "preview",
-           "apply", "undo", "runs", "get_run", "auto_sort", "auto_enabled",
+           "apply", "undo", "runs", "get_run", "auto_sort", "auto_enabled", "route",
            "normalise", "merge", "transfer", "resolve_folder"]

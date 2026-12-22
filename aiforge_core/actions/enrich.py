@@ -48,7 +48,8 @@ _BG_LOCK = threading.Lock()
 _TIMEOUT_S = 120
 _PROMPT_CAP = 14000
 _THREAD_MSGS = 12
-_MSG_TEXT = 900
+_MSG_TEXT = 2000
+_EMAIL_PROMPT = 2           # raise to have open emails read again
 _NULLS = ("", "null", "none", "n/a", "na", "-", "nil", "unknown", "no")
 
 _JIRA_KEY = re.compile(r"\b([A-Z][A-Z0-9]{1,9}-\d{1,7})\b")
@@ -113,6 +114,8 @@ def content_hash(item: dict) -> str:
     basis = {k: item.get(k) for k in ("source", "kind", "title", "snippet",
                                       "container", "needs_reply", "occurred_at")}
     basis["detail"] = {k: d.get(k) for k in sorted(d) if k not in ("replied",)}
+    if item.get("source") == "email":
+        basis["prompt"] = _EMAIL_PROMPT
     raw = json.dumps(basis, sort_keys=True, default=str)
     return hashlib.sha1(raw.encode("utf-8", "replace")).hexdigest()
 
@@ -171,6 +174,8 @@ def item_text(item: dict) -> str:
     if item.get("occurred_at"):
         lines.append(f"When: {_when(item['occurred_at'])}")
     lines.append(f"Waiting on the user for a reply: {'yes' if item.get('needs_reply') else 'no'}")
+    if d.get("mentioned"):
+        lines.append("The user is tagged (@) in it: yes")
     for k in ("where", "status", "status_from", "status_to", "relation",
               "priority", "due", "type", "reason", "version_from", "version_to"):
         v = d.get(k)
@@ -268,11 +273,13 @@ _SYSTEM = (
     "You help a busy person triage their work inbox (Jira, Confluence, email). "
     "Read ONE item and answer with STRICT JSON only — no prose, no markdown "
     "fence. Use only facts in the item; never invent people, dates, links or "
-    "numbers. Keep it short and plain. For draft_reply: " + _GROUNDING)
+    "numbers. Keep it short and plain. When the user is tagged, the summary says "
+    "who tagged them and what for. For draft_reply: " + _GROUNDING)
 
 _SHAPE = """{
  "summary": "2-4 sentences: what this is and where it stands",
  "ask": "one line: what is expected from the user, or null",
+ "note": "one line: what the user should know even if nothing is asked of them (a change, date, decision, outage, risk), or null",
  "reply_expected": true,
  "due": "the deadline in the item's OWN words (e.g. \"before Tuesday sign-off\", \"by Wed\") — do not convert it to a calendar date; null when the item states none",
  "priority": "high|medium|low",
@@ -523,6 +530,7 @@ def clamp(raw: dict, item: dict) -> dict:
     return {
         "summary": summary,
         "ask": _s(raw.get("ask"), 220),
+        "note": _s(raw.get("note"), 220),
         "reply_expected": reply_expected,
         "due": _s(raw.get("due"), 80),
         "priority": _priority(raw.get("priority")),

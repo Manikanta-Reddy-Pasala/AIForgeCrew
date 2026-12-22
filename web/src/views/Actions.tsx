@@ -326,8 +326,8 @@ export default function Actions() {
             <label className="act-check"><input type="checkbox" checked={showDone} onChange={e => setShowDone(e.target.checked)} /> Show done</label>
             {tab === 'mail' && st?.sources?.email?.configured && (
               <button type="button" className="ghost sm act-ms-btn" onClick={() => setSortView('preview')}
-                      title="Move Jira, Confluence and Teams notification emails into their own folders">
-                <Icon.Folder size={12} /> Sort Jira, Confluence &amp; Teams mail
+                      title="Move Jira, Confluence, Teams and keyword-rule emails into their own folders">
+                <Icon.Folder size={12} /> Sort mail into folders
               </button>
             )}
             <div className="act-search">
@@ -385,7 +385,8 @@ export default function Actions() {
       )}
 
       <MailSortModal open={sortView !== null} view={sortView || 'preview'} onView={setSortView}
-                     onClose={() => setSortView(null)} onMoved={refreshAll} />
+                     onClose={() => setSortView(null)} onMoved={refreshAll}
+                     onRules={() => { setSortView(null); setDrawer(true); }} />
       <SettingsDrawer open={drawer} onClose={() => setDrawer(false)} status={st} onSaved={refreshAll} />
     </div>
   );

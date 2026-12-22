@@ -21,13 +21,15 @@ const MODE_NOTE: Record<string, string> = {
 
 export type MailSortView = 'preview' | 'history';
 
-function movedText(moved?: Partial<Record<MailSortTarget, number>>): string {
-  const parts = MAIL_SORT_TARGETS.filter(t => (moved?.[t] ?? 0) > 0).map(t => `${LABEL[t]} ${moved?.[t]}`);
-  return parts.join(', ');
+const isRule = (t: string) => t.startsWith('kw:');
+const labelOf = (t: string) => LABEL[t as MailSortTarget] || (t === 'trash' ? 'Trash' : t.replace(/^kw:/, ''));
+
+function movedText(moved?: Record<string, number>): string {
+  return Object.entries(moved || {}).filter(([, n]) => n > 0).map(([t, n]) => `${labelOf(t)} ${n}`).join(', ');
 }
 
-function total(moved?: Partial<Record<MailSortTarget, number>>): number {
-  return MAIL_SORT_TARGETS.reduce((n, t) => n + (moved?.[t] ?? 0), 0);
+function total(moved?: Record<string, number>): number {
+  return Object.values(moved || {}).reduce((n, x) => n + x, 0);
 }
 
 export async function undoRun(runId: string, onDone?: () => void) {
@@ -46,15 +48,16 @@ type Props = Readonly<{
   onView: (v: MailSortView) => void;
   onClose: () => void;
   onMoved: () => void;
+  onRules: () => void;
 }>;
 
-export function MailSortModal({ open, view, onView, onClose, onMoved }: Props) {
+export function MailSortModal({ open, view, onView, onClose, onMoved, onRules }: Props) {
   const [pv, setPv] = useState<MailSortPreview | null>(null);
   const [err, setErr] = useState('');
   const [loading, setLoading] = useState(false);
-  const [names, setNames] = useState<Record<MailSortTarget, string>>({ jira: 'Jira', confluence: 'Confluence', teams: 'Teams' });
+  const [names, setNames] = useState<Record<string, string>>({ jira: 'Jira', confluence: 'Confluence', teams: 'Teams' });
   const [savedNames, setSavedNames] = useState<Record<MailSortTarget, string> | null>(null);
-  const [on, setOn] = useState<Record<MailSortTarget, boolean>>({ jira: true, confluence: true, teams: true });
+  const [on, setOn] = useState<Record<string, boolean>>({ jira: true, confluence: true, teams: true });
   const [moving, setMoving] = useState(false);
   const [runs, setRuns] = useState<MailSortRun[] | null>(null);
 
@@ -71,9 +74,10 @@ export function MailSortModal({ open, view, onView, onClose, onMoved }: Props) {
       const r = await actionsApi.mailSortPreview({});
       if (!r.ok) { setErr(r.hint || r.error || 'Preview failed'); return; }
       setPv(r);
+      setOn(o => ({ ...o, ...Object.fromEntries(Object.keys(r.targets).filter(isRule).map(t => [t, true])) }));
       setNames(n => {
         const out = { ...n };
-        for (const t of MAIL_SORT_TARGETS) if (r.targets[t]?.folder) out[t] = r.targets[t].folder;
+        for (const t of Object.keys(r.targets)) if (r.targets[t]?.folder) out[t] = r.targets[t].folder;
         return out;
       });
     } catch (e) { setErr((e as Error).message); } finally { setLoading(false); }
@@ -97,18 +101,19 @@ export function MailSortModal({ open, view, onView, onClose, onMoved }: Props) {
 
   if (!open) return null;
 
-  const count = pv ? MAIL_SORT_TARGETS.reduce((n, t) => n + (on[t] ? pv.targets[t]?.count ?? 0 : 0), 0) : 0;
+  const keys = pv ? [...Object.keys(pv.targets).filter(isRule), ...MAIL_SORT_TARGETS] : [];
+  const count = pv ? keys.reduce((n, t) => n + (on[t] ? pv.targets[t]?.count ?? 0 : 0), 0) : 0;
   const capped = pv?.max_per_run && count > pv.max_per_run ? pv.max_per_run : count;
 
   async function move() {
     if (!pv || !count) return;
     setMoving(true);
     try {
-      const targets = MAIL_SORT_TARGETS.filter(t => on[t] && (pv.targets[t]?.count ?? 0) > 0);
+      const targets = keys.filter(t => on[t] && (pv.targets[t]?.count ?? 0) > 0);
       // Only names the user edited are sent: the preview's names are already
       // the server's full folder names (parent / namespace applied).
       const folder_names: Partial<Record<MailSortTarget, string>> = {};
-      for (const t of targets) {
+      for (const t of MAIL_SORT_TARGETS.filter(x => targets.includes(x))) {
         const v = names[t].trim();
         if (v && v !== pv.targets[t]?.folder) folder_names[t] = v;
       }
@@ -138,7 +143,7 @@ export function MailSortModal({ open, view, onView, onClose, onMoved }: Props) {
     <div className="act-scrim center" {...backdrop(() => !moving && onClose())}>
       <div className="act-confirm act-ms" role="dialog" aria-modal="true" aria-label="Sort notification mail">
         <div className="row tight" style={{ alignItems: 'center' }}>
-          <h3 style={{ margin: 0 }}>Sort Jira, Confluence &amp; Teams mail</h3>
+          <h3 style={{ margin: 0 }}>Sort mail into folders</h3>
           <span className="act-spacer" />
           <div className="act-seg">
             <button type="button" className={view === 'preview' ? 'on' : ''} onClick={() => onView('preview')}>Sort</button>
@@ -153,12 +158,13 @@ export function MailSortModal({ open, view, onView, onClose, onMoved }: Props) {
           <>
             <div className="xs muted">
               Notification emails in your Inbox go to their own folder. Only the headers are read; nothing is marked read.
-              Mail from people stays where it is.
+              Mail from people stays where it is, unless one of your keyword rules matches it.{' '}
+              <button type="button" className="act-linkbtn" onClick={onRules}>Keyword rules</button>
             </div>
             {loading && <div className="skeleton" style={{ height: 180 }} />}
             {pv && (
               <div className="act-ms-list">
-                {MAIL_SORT_TARGETS.map(t => {
+                {keys.map(t => {
                   const p = pv.targets[t];
                   const n = p?.count ?? 0;
                   return (
@@ -167,12 +173,12 @@ export function MailSortModal({ open, view, onView, onClose, onMoved }: Props) {
                         <label className="act-check">
                           <input type="checkbox" checked={on[t] && n > 0} disabled={!n}
                                  onChange={e => setOn(o => ({ ...o, [t]: e.target.checked }))} />
-                          <SrcIcon source={t} small /> <b>{LABEL[t]}</b>
+                          {isRule(t) ? <Icon.Folder size={12} /> : <SrcIcon source={t} small />} <b>{labelOf(t)}</b>
                         </label>
                         <span className="act-count">{n}</span>
                         <span className="act-spacer" />
                         <span className="xs muted">to folder</span>
-                        <input className="act-ms-folder" value={names[t]} aria-label={`${LABEL[t]} folder name`}
+                        <input className="act-ms-folder" value={names[t] ?? p?.folder ?? ''} aria-label={`${labelOf(t)} folder name`} readOnly={isRule(t)}
                                onChange={e => setNames(x => ({ ...x, [t]: e.target.value }))} />
                         {p && !p.exists && names[t] === p.folder && n > 0 && <span className="act-ms-new">new</span>}
                       </div>
@@ -209,7 +215,7 @@ export function MailSortModal({ open, view, onView, onClose, onMoved }: Props) {
               <div key={r.run_id} className="act-ms-run">
                 <div className="row tight">
                   <b>{r.count} email{r.count === 1 ? '' : 's'}</b>
-                  <span className="xs muted">{movedText(r.moved) || `Trash ${r.count ?? ''}`}</span>
+                  <span className="xs muted">{movedText(r.moved)}</span>
                   <span className="act-spacer" />
                   <span className="xs muted">{r.reason === 'auto' ? 'automatic' : 'by you'} · {ago(r.at)}</span>
                   {r.undone ? <span className="chip act-chip">undone</span>

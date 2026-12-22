@@ -95,7 +95,7 @@ def test_clamp_contract_shape_and_limits():
                priority="URGENT", summary="x" * 5000, due="null",
                reply_expected="yes")
     a = enrich.clamp(raw, item().to_dict())
-    assert set(a) == {"summary", "ask", "reply_expected", "due", "priority", "why",
+    assert set(a) == {"summary", "ask", "note", "reply_expected", "due", "priority", "why",
                       "key_points", "decision_needed", "options",
                       "suggested_actions", "draft_reply", "context", "enriched_at"}
     assert len(a["summary"]) <= 700 and a["priority"] == "high"

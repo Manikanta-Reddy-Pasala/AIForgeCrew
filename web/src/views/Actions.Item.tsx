@@ -101,15 +101,15 @@ export function ItemRow({ it, selected, inWaitingTab, onSelect, onDone, onSnooze
           {where && <><span>·</span><span className="act-where">{where}</span></>}
           {wait !== null && it.occurred_at ? <><span>·</span><span>{whenLabel(it.occurred_at)}</span></> : null}
           {kc && <span className={`chip act-chip ${kc.tone}`}>{kc.text}</span>}
-          {isMention(it) && <span className="chip act-chip warn">@you</span>}
+          {isMention(it) && <span className="chip act-chip warn">tagged you</span>}
           {ai?.reply_expected && !inWaitingTab && it.kind !== 'needs_reply' && <span className="chip act-chip err">reply expected</span>}
           {ai?.due && <span className="chip act-chip warn" title="Due">due {ai.due}</span>}
           {done && <span className="chip act-chip ok">done</span>}
           {snoozed && <span className="chip act-chip">snoozed{it.snoozed_until ? ` until ${whenLabel(it.snoozed_until)}` : ''}</span>}
         </div>
-        {ai?.ask
-          ? <div className="act-ask"><b>You're asked:</b> {ai.ask}</div>
-          : it.snippet ? <div className="act-snip">{it.snippet}</div> : null}
+        {ai?.ask && <div className="act-ask" title={ai.ask}><b>You're asked:</b> {ai.ask}</div>}
+        {ai?.note && <div className="act-ask" title={ai.note}><b>To note:</b> {ai.note}</div>}
+        {!ai?.ask && !ai?.note && !(it.source === 'email' && ai?.summary) && it.snippet && <div className="act-snip">{it.snippet}</div>}
         {(d.status_from || d.status_to) && (
           <div className="act-meta">
             <span className="chip act-chip">{d.status_from || '?'}</span>→
@@ -137,7 +137,7 @@ export function ItemRow({ it, selected, inWaitingTab, onSelect, onDone, onSnooze
             {d.diff_url && <a href={d.diff_url} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()}>diff</a>}
           </div>
         )}
-        {(ai?.summary || it.ai_summary) && !ai?.ask && (
+        {(ai?.summary || it.ai_summary) && (!ai?.ask || it.source === 'email') && (
           <div className="act-ai"><b>✦ AI</b> {ai?.summary || it.ai_summary}</div>
         )}
       </div>

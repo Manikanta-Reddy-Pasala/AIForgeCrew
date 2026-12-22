@@ -30,8 +30,10 @@ Items:
   in To (not only Cc), it is not a mailing list / bulk / auto-submitted /
   no-reply mail. Re-emitted with ``needs_reply=False`` once a reply of mine
   shows up in the Sent folder.
+  Being tagged ("@Your Name") by a person counts as "to me" wherever my address
+  is, and sets ``detail.mentioned``.
 * ``important`` (section "Important updates") — when ``flag_important_mail``
-  is on and the thread does not wait on me: a VIP sender/domain, a subject
+  is on and the thread does not wait on me: a tag in automated mail, a VIP sender/domain, a subject
   keyword, or me in Cc on a small thread. :func:`ai_classify` is the hook an
   AI pass can use later (no-op now).
 
@@ -59,7 +61,9 @@ log = logging.getLogger("aiforge.actions.email")
 SNIPPET_BYTES = 64 * 1024          # bytes fetched per message (partial fetch)
 HEADER_BYTES = 16 * 1024
 _SNIPPET = 280
-_THREAD_TEXT = 600
+_THREAD_TEXT = 2000          # per message; the AI summary reads this
+_OLD_TEXT = 600              # kept of all but a thread's newest messages
+_NEWEST = 2
 SCAN_DEADLINE_S = 150.0
 MEMO_THREADS = 300
 MEMO_MSGS = 8
@@ -181,6 +185,43 @@ def body_snippet(m, cap: int = _SNIPPET) -> str:
     return re.sub(r"\s+", " ", text).strip()[:cap]
 
 
+_MAILTO_TAG = re.compile(r"""(?is)<a\b[^>]*href\s*=\s*["']?mailto:([^"'>?\s]+)[^>]*>\s*"""
+                         r"((?:<[^>]+>\s*)*@.*?)</a>")
+
+
+def new_text(m) -> str:
+    """The message's own text (quoted history dropped), Outlook's tag links
+    kept as ``@Name<mailto:address>`` in plain and HTML mail alike."""
+    plain = html = ""
+    try:
+        for part in m.walk():
+            if part.get_filename():
+                continue
+            if part.get_content_type() == "text/plain" and not plain:
+                plain = _part_text(part)
+            elif part.get_content_type() == "text/html" and not html:
+                html = _part_text(part)
+    except Exception:  # noqa: BLE001 — a truncated / odd MIME tree
+        pass
+    if html:
+        html = _strip_html(_MAILTO_TAG.sub(r" \2&lt;mailto:\1&gt; ", html))
+    return "\n".join(_trim_quoted(t) for t in (plain, html) if t)
+
+
+def tag_re(addrs) -> "re.Pattern | None":
+    """Finds "@me" for my addresses: an Outlook tag link, or the name spelled
+    in a first.last@ address."""
+    alts = []
+    for a in addrs:
+        alts.append(r"@[^@<>\n]{1,80}<mailto:" + re.escape(a) + ">")
+        first, _, last = a.split("@")[0].partition(".")
+        if len(first) > 1 and len(last) > 1 and (first + last).isalpha():
+            f, n = re.escape(first), re.escape(last)
+            alts += [rf"@{f}[ .]{n}\b", rf"@{n}, ?{f}\b",
+                     rf"@{f}\b(?![.@<-])(?!(?-i: [A-Z]))"]
+    return re.compile("|".join(alts), re.I) if alts else None
+
+
 def is_automated(m, from_addr: str) -> bool:
     """Mailing list, bulk, auto-submitted, or a no-reply sender."""
     if m.get("List-Id") or m.get("List-Unsubscribe"):
@@ -271,6 +312,7 @@ class EmailActionsSource(Source):
         self._client = client
         self._deadline = 0.0
         self._sort_ctx = None
+        self._me, self._tag_re = None, None
 
     @property
     def client(self) -> ImapClient:
@@ -348,6 +390,7 @@ class EmailActionsSource(Source):
         # never becomes an item; with auto_sort_mail on it is moved to its
         # folder after the scan.
         self._sort_ctx = self._mail_sort_ctx()
+        self._me, self._tag_re = me, tag_re(sorted(my_addrs))
         picks: dict[str, list[dict]] = {}
         srv = self.client.open()
         try:
@@ -360,7 +403,8 @@ class EmailActionsSource(Source):
                             {"uid": m["uid"], "target": m["sort"],
                              "message_id": m["message_id"],
                              "subject": (m["subject"] or "(no subject)")[:200]})
-                        continue
+                    if m.get("notice"):
+                        continue        # mail a keyword rule moves can still need a reply
                     if m["from"] in my_addrs:
                         m["mine"] = True
                     touched.add(self._merge(memo, m, folder))
@@ -481,6 +525,7 @@ class EmailActionsSource(Source):
         irt = _ids(msg.get("In-Reply-To"))
         refs = _ids(msg.get("References"))
         subj = _dec(msg.get("Subject"))
+        sort, notice = self._sort_target(msg, headers_only)
         return {
             "message_id": mid,
             "in_reply_to": irt[-1] if irt else "",
@@ -494,33 +539,43 @@ class EmailActionsSource(Source):
             "list_id": _dec(msg.get("List-Id"))[:120],
             "text": "" if headers_only else body_snippet(msg, _THREAD_TEXT),
             "mine": False,
-            "sort": self._sort_target(msg, headers_only),
+            "mentioned": not headers_only and self._tagged(msg, subj),
+            "sort": sort, "notice": notice,
         }
+
+    def _tagged(self, msg, subject: str) -> bool:
+        """Am I tagged in this message itself (not in the history it quotes)?"""
+        text = new_text(msg)
+        if not _SUBJ_PREFIX.match(subject):
+            text = subject + "\n" + text
+        return bool((self._me and self._me.mentioned_in(text))
+                    or (self._tag_re and self._tag_re.search(text)))
 
     def _mail_sort_ctx(self):
         """``(Ctx, cfg)`` for notification-mail detection, or None."""
         try:
             from aiforge_core.actions import mail_sort
             cfg = mail_sort.normalise(self.common.get("mail_sort"))
-            if not cfg["enabled_targets"]:
+            if not cfg["enabled_targets"] and not cfg["keyword_rules"]:
                 return None
             return mail_sort.Ctx(cfg), cfg
         except Exception as exc:  # noqa: BLE001 — sorting never breaks a scan
             log.info("actions/email: mail sort detection off: %s", exc)
             return None
 
-    def _sort_target(self, msg, headers_only: bool) -> str:
+    def _sort_target(self, msg, headers_only: bool) -> "tuple[str, bool]":
+        """(mail_sort target or "", is it Jira / Confluence / Teams notification mail)"""
         ctx = getattr(self, "_sort_ctx", None)
         if ctx is None or headers_only:
-            return ""
+            return "", False
         try:
             from aiforge_core.actions import mail_sort
             t, _why = mail_sort.classify(msg, ctx[0])
             if t == "?":
                 t = mail_sort.classify_body(mail_sort.body_for_links(msg), ctx[0]) or ""
-            return t or ""
+            return mail_sort.route(msg, t, ctx[0])[0] or "", t in ctx[0].targets
         except Exception:  # noqa: BLE001
-            return ""
+            return "", False
 
     def _sent_folder(self, srv, prev) -> str:
         cfg = str(self.cfg.get("sent_folder") or "").strip()
@@ -598,9 +653,11 @@ class EmailActionsSource(Source):
         if not m["message_id"] or m["message_id"] not in known:
             t["msgs"].append({k: m[k] for k in (
                 "message_id", "from", "from_name", "to", "cc", "at", "text",
-                "mine", "automated", "list_id", "references", "in_reply_to")})
+                "mine", "mentioned", "automated", "list_id", "references", "in_reply_to")})
             t["msgs"].sort(key=lambda x: x.get("at") or 0)
             t["msgs"] = t["msgs"][-MEMO_MSGS:]
+            for x in t["msgs"][:-_NEWEST]:
+                x["text"] = (x.get("text") or "")[:_OLD_TEXT]
         t["last_at"] = max(float(t.get("last_at") or 0), float(m["at"] or 0))
         return key
 
@@ -619,7 +676,7 @@ class EmailActionsSource(Source):
         for x in t["msgs"]:
             mine = bool(x.get("mine")) or x.get("from") in my_addrs
             direct = (not mine and not x.get("automated")
-                      and bool(my_addrs & set(x.get("to") or [])))
+                      and bool(x.get("mentioned") or my_addrs & set(x.get("to") or [])))
             out.append({"author": x.get("from") if not mine else
                         (sorted(my_addrs)[0] if my_addrs else x.get("from")),
                         "at": x.get("at"), "direct": direct,
@@ -643,9 +700,13 @@ class EmailActionsSource(Source):
         except (TypeError, ValueError):
             small = 5
         subj = (t.get("subject") or "").lower()
+        answered = False
         for x in reversed(t["msgs"]):
             if x.get("mine") or x.get("from") in my_addrs:
+                answered = True
                 continue
+            if x.get("mentioned") and not answered:
+                return x, "you are tagged"
             frm = str(x.get("from") or "")
             dom = frm.rsplit("@", 1)[-1]
             if any(v == frm or v == dom or dom.endswith("." + v) for v in vip if v):
@@ -669,6 +730,10 @@ class EmailActionsSource(Source):
         out: list[ActionItem] = []
         last_in = incoming[-1]
         n = len(msgs)
+        # Tagged in a message I have not answered since.
+        after = next((i for i, x in enumerate(reversed(msgs))
+                      if x.get("mine") or x.get("from") in my_addrs), n)
+        tagged = any(x.get("mentioned") for x in msgs[n - after:])
         mine_last = bool(msgs[-1].get("mine") or msgs[-1].get("from") in my_addrs)
         where = (f"{t.get('folder') or 'INBOX'} · {n} message{'s' if n != 1 else ''}"
                  f" · last {'from you' if mine_last else 'not from you'}")
@@ -677,6 +742,7 @@ class EmailActionsSource(Source):
             "where": where,
             "thread_id": t.get("root") or "",
             "message_count": n,
+            "mentioned": tagged,
             "thread": [{"who": x.get("from_name") or x.get("from"),
                         "from": x.get("from"), "at": x.get("at"),
                         "text": (x.get("text") or "")[:_THREAD_TEXT],

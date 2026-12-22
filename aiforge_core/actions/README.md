@@ -250,6 +250,7 @@ Jira key, "Confluence" or "Teams".
 | confluence | Message-ID `<confluence.…>` or `…JavaMail.confluence@…`; sender `confluence@…` (same sender rules); display "… (Confluence)" |
 | teams | sender on `teams.microsoft.com` / `teams.mail.microsoft`; display "Microsoft Teams" / "<Person> in Microsoft Teams" from a Microsoft domain or an automated sender; an `X-MS-*` / `X-Microsoft-*` header mentioning Teams, or a notification subject ("… sent you a message", "You have N new messages in …", "New activity in Teams", "… mentioned you in …", "missed messages"), each only with an automated Microsoft sender |
 | any | `mail_sort.extra_rules.<target>`: `senders` (exact), `domains` (or subdomain), `subject_prefixes` — the user's own rules, checked first |
+| any folder | `mail_sort.keyword_rules`: `[{keywords, folder, source}]`, first match wins, ahead of the folders above. Any keyword in the subject or sender (whole words, any case; `invoice*` = any ending). `source`: `any`, or only `jira` / `confluence` / `teams` notification mail. `folder`: an existing one or created; a trash name = the mailbox's own trash. Target id `kw:<folder>` in preview / apply / runs |
 
 An Atlassian sender (`*.atlassian.net`, `X-Atlassian-*`, configured host
 domain) whose product the headers do not say → the first 2 KB of the body
@@ -282,6 +283,8 @@ be undone (removing the copies would need a full EXPUNGE).
 classifies every new message it reads; notification mail never becomes an
 Actions item (it is not "needs reply"), and with auto-sort on it is moved after
 the scan over the same connection (only the newly scanned UIDs; never Sent).
+Mail a keyword rule moves still becomes an Actions item unless it is notification
+mail. A mail already moved once (run log) that is back in its folder is left there.
 
 **Safety**: writes run inside `egress.mailbox_write(reason)` — own-mailbox
 writes with no recipients are allowed for the user's confirmed click
@@ -295,6 +298,7 @@ writes with no recipients are allowed for the user's confirmed click
               "folder_names": {"jira": "Jira", "confluence": "Confluence", "teams": "Teams"},
               "parent": "",
               "extra_rules": {"jira": {"senders": [], "domains": [], "subject_prefixes": []}, "…": {}},
+              "keyword_rules": [{"keywords": ["invoice*"], "folder": "Finance", "source": "any"}],
               "auto_sort_mail": false, "max_per_run": 5000}
 ```
 
@@ -347,7 +351,7 @@ scan pass ends ─► enrich.kick() (background thread, one at a time, never blo
 Every item now carries `"ai"` (null until enriched) and `"ai_error"` (null or text):
 
 ```json
-"ai": {"summary": "2-4 sentences", "ask": "one line | null", "reply_expected": true,
+"ai": {"summary": "2-4 sentences", "ask": "one line | null", "note": "worth knowing, one line | null", "reply_expected": true,
        "due": "Thursday | null", "priority": "high|medium|low", "why": "one line",
        "key_points": ["≤5"], "decision_needed": "… | null",
        "options": [{"label": "…", "detail": "…"}],          // ≤4, only with a decision

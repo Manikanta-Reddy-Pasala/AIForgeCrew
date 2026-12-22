@@ -59,6 +59,8 @@ export interface ActionAiContext { title?: string; url?: string; source?: string
 export interface ActionAi {
   summary?: string | null;
   ask?: string | null;
+  /** Worth knowing even when nothing is asked. */
+  note?: string | null;
   reply_expected?: boolean;
   due?: string | null;
   priority?: 'high' | 'medium' | 'low' | string | null;
@@ -158,11 +160,22 @@ export interface ActionSettings {
 export type MailSortTarget = 'jira' | 'confluence' | 'teams';
 export const MAIL_SORT_TARGETS: MailSortTarget[] = ['jira', 'confluence', 'teams'];
 
+/** A product folder, or "kw:<folder>" of a keyword rule. */
+export type MailSortKey = string;
+
+export interface MailKeywordRule {
+  keywords: string[];
+  folder: string;
+  /** Only this kind of notification mail; "any" = all mail. */
+  source: 'any' | MailSortTarget;
+}
+
 export interface MailSortSettings {
   enabled_targets: MailSortTarget[];
   folder_names: Record<MailSortTarget, string>;
   parent: string;
   extra_rules?: Record<string, { senders?: string[]; domains?: string[]; subject_prefixes?: string[] }>;
+  keyword_rules?: MailKeywordRule[];
   auto_sort_mail: boolean;
   max_per_run: number;
 }
@@ -180,7 +193,7 @@ export interface MailSortPreview {
   ok: boolean;
   error?: string;
   hint?: string;
-  targets: Record<MailSortTarget, MailSortTargetPreview>;
+  targets: Record<MailSortKey, MailSortTargetPreview>;
   scanned: number;
   total?: number;
   max_per_run?: number;
@@ -194,12 +207,12 @@ export interface MailSortApply {
   error?: string;
   hint?: string;
   run_id?: string | null;
-  moved?: Record<MailSortTarget, number>;
+  moved?: Record<MailSortKey, number>;
   errors?: string[];
   mode?: 'move' | 'copy+expunge' | 'copy-only';
   note?: string;
   more?: boolean;
-  target_folders?: Record<MailSortTarget, string>;
+  target_folders?: Record<MailSortKey, string>;
 }
 
 export interface MailSortRun {
@@ -207,7 +220,7 @@ export interface MailSortRun {
   at: number;
   mode?: string;
   reason?: string;
-  moved?: Record<MailSortTarget, number>;
+  moved?: Record<MailSortKey, number>;
   count: number;
   undone?: boolean;
   undone_at?: number | null;
@@ -287,7 +300,7 @@ export const actionsApi = {
       method: 'POST', headers: JSON_HDR, body: JSON.stringify(body),
     }),
   /** Moves mail. Call ONLY from the user's click on "Move N emails". */
-  mailSortApply: (body: { targets?: MailSortTarget[]; folder_names?: Partial<Record<MailSortTarget, string>>;
+  mailSortApply: (body: { targets?: MailSortKey[]; folder_names?: Partial<Record<MailSortTarget, string>>;
                           folders?: string[]; since_days?: number }) =>
     j<MailSortApply>('/actions/mail-sort/apply', {
       method: 'POST', headers: JSON_HDR, body: JSON.stringify({ ...body, confirm: true }),

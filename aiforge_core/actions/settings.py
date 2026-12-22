@@ -19,7 +19,10 @@ source, so the Jira panel saving its projects does not wipe the mail folders)::
      "mail_sort": {"enabled_targets": ["jira", "confluence", "teams"],
                    "folder_names": {"jira": "Jira", "confluence": "Confluence",
                                     "teams": "Teams"},
-                   "parent": "", "extra_rules": {...}, "auto_sort_mail": false,
+                   "parent": "", "extra_rules": {...},
+                   "keyword_rules": [{"keywords": ["invoice"], "folder": "Finance",
+                                      "source": "any"}],
+                   "auto_sort_mail": false,
                    "max_per_run": 5000}}   # merges per key (see mail_sort.py)
 
 Per-source defaults come from each registered source's ``default_settings``,

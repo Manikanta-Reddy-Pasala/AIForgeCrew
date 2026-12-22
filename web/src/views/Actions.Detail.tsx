@@ -187,6 +187,12 @@ export function DetailPanel({ it, onClose, onDone, onSnooze, onTask, onItemUpdat
                 {ai?.why && <div className="xs muted" style={{ marginTop: 4 }}>Why it matters: {ai.why}</div>}
               </div>
             )}
+            {ai?.note && (
+              <div>
+                <div className="act-h4">To note</div>
+                <div>{ai.note}</div>
+              </div>
+            )}
             {!!ai?.key_points?.length && (
               <div>
                 <div className="act-h4">Key points</div>

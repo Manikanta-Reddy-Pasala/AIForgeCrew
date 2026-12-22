@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { actionsApi, MAIL_SORT_TARGETS, type ActionSettings, type ActionStatus, type MailSortSettings } from '../api/actions';
+import { actionsApi, MAIL_SORT_TARGETS, type ActionSettings, type ActionStatus, type MailKeywordRule, type MailSortSettings } from '../api/actions';
 import { Icon } from '../icons';
 import { backdrop } from '../a11y';
 import { SrcIcon } from './Actions.Item';
@@ -47,6 +47,46 @@ function ChipsInput({ values, onChange, placeholder }: Readonly<{ values: string
   );
 }
 
+function KeywordRules({ rules, onChange }: Readonly<{ rules: MailKeywordRule[]; onChange: (r: MailKeywordRule[]) => void }>) {
+  const edit = (i: number, patch: Partial<MailKeywordRule>) => onChange(rules.map((r, n) => (n === i ? { ...r, ...patch } : r)));
+  return (
+    <div className="act-kw">
+      {rules.map((r, i) => (
+        <div className="act-kw-rule" key={i}>
+          <ChipsInput values={r.keywords} placeholder="keyword" onChange={keywords => edit(i, { keywords })} />
+          <div className="act-kw-row">
+            <select value={r.source} aria-label={`Rule ${i + 1}: which mail`}
+                    onChange={e => edit(i, { source: e.target.value as MailKeywordRule['source'] })}>
+              <option value="any">in any mail</option>
+              {MAIL_SORT_TARGETS.map(t => <option key={t} value={t}>in {srcMeta(t).label} mail</option>)}
+            </select>
+            <span className="muted">→</span>
+            <input value={r.folder} placeholder="folder name" aria-label={`Rule ${i + 1}: folder`}
+                   onChange={e => edit(i, { folder: e.target.value })} />
+            <button type="button" className="ghost sm" aria-label={`Remove rule ${i + 1}`}
+                    onClick={() => onChange(rules.filter((_, n) => n !== i))}><Icon.X size={12} /></button>
+          </div>
+        </div>
+      ))}
+      <button type="button" className="ghost sm" style={{ alignSelf: 'flex-start' }}
+              onClick={() => onChange([...rules, { keywords: [], folder: '', source: 'any' }])}>+ Add keyword rule</button>
+    </div>
+  );
+}
+
+/** Why a rule cannot be saved (the server drops these), or ''. */
+function ruleProblem(rules: MailKeywordRule[]): string {
+  for (const [i, r] of rules.entries()) {
+    const f = r.folder.trim();
+    if (!r.keywords.length) return `Keyword rule ${i + 1} has no keyword`;
+    const short = r.keywords.find(k => k.replace(/[^\p{L}\p{N}]/gu, '').length < 2);
+    if (short) return `Keyword "${short}" is too short (2 letters or more)`;
+    if (!f) return `Keyword rule ${i + 1} has no folder`;
+    if (f.toUpperCase() === 'INBOX' || /[*%"]/.test(f)) return `"${f}" cannot be used as a folder`;
+  }
+  return '';
+}
+
 type Props = Readonly<{ open: boolean; onClose: () => void; status?: ActionStatus; onSaved: () => void }>;
 
 export function SettingsDrawer({ open, onClose, status, onSaved }: Props) {
@@ -74,6 +114,8 @@ export function SettingsDrawer({ open, onClose, status, onSaved }: Props) {
 
   async function save() {
     if (!s) return;
+    const problem = ruleProblem(s.mail_sort?.keyword_rules || []);
+    if (problem) { toast.error(problem); return; }
     setSaving(true);
     try {
       const body: Parameters<typeof actionsApi.saveSettings>[0] = {
@@ -84,7 +126,8 @@ export function SettingsDrawer({ open, onClose, status, onSaved }: Props) {
       };
       if (s.ai_enrich !== undefined) body.ai_enrich = s.ai_enrich;
       if (s.draft_accept_deadlines !== undefined) body.draft_accept_deadlines = s.draft_accept_deadlines;
-      if (s.mail_sort) body.mail_sort = { folder_names: s.mail_sort.folder_names, auto_sort_mail: s.mail_sort.auto_sort_mail };
+      if (s.mail_sort) body.mail_sort = { folder_names: s.mail_sort.folder_names, auto_sort_mail: s.mail_sort.auto_sort_mail,
+        keyword_rules: s.mail_sort.keyword_rules || [] };
       const fresh = await actionsApi.saveSettings(body);
       setS(fresh);
       toast.success('Scan settings saved');
@@ -149,9 +192,18 @@ export function SettingsDrawer({ open, onClose, status, onSaved }: Props) {
                         ))}
                       </div>
                       <div className="act-hint">Folder for each kind of notification mail (created when first needed).</div>
+                      <label className="act-label" style={{ marginTop: 10 }}>Keyword rules</label>
+                      <KeywordRules rules={s.mail_sort.keyword_rules || []}
+                                    onChange={r => setSort({
+                                      keyword_rules: r,
+                                      // The first rule is meant to run by itself: turn the switch below on.
+                                      ...(!s.mail_sort!.keyword_rules?.length && r.length ? { auto_sort_mail: true } : {}),
+                                    })} />
+                      <div className="act-hint">Any of the keywords in the subject or sender moves the mail. Whole words;
+                        invoice* also finds invoices. The first matching rule wins, ahead of the folders above.</div>
                       <div className="act-toggle">
-                        <span>Keep sorting automatically on each scan<br />
-                          <span className="muted xs">New Jira, Confluence and Teams notifications are moved to these folders after every scan. Never touches Sent.</span></span>
+                        <span>Move mail automatically on each scan<br />
+                          <span className="muted xs">New Jira, Confluence and Teams notifications, and mail matching a keyword rule, are moved after every scan. Never touches Sent.</span></span>
                         <Switch on={!!s.mail_sort.auto_sort_mail} label="Keep sorting automatically"
                                 onChange={v => setSort({ auto_sort_mail: v })} />
                       </div>
