@@ -359,6 +359,8 @@ class EmailActionsSource(Source):
             from aiforge_core.runtime.tools import email_tool
             imap, smtp = email_tool._imap_conf(), email_tool._smtp_conf()
             cands = [imap.get("user"), smtp.get("from"), smtp.get("user")]
+            # The login may be no address, or not the one mail comes to.
+            cands.append(email_tool._mailbox_address())
         except Exception:  # noqa: BLE001
             pass
         al = self.cfg.get("aliases")

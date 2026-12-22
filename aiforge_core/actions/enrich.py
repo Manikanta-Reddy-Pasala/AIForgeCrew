@@ -49,7 +49,7 @@ _TIMEOUT_S = 120
 _PROMPT_CAP = 14000
 _THREAD_MSGS = 12
 _MSG_TEXT = 2000
-_EMAIL_PROMPT = 2           # raise to have open emails read again
+_EMAIL_PROMPT = 3           # raise to have open emails read again
 _NULLS = ("", "null", "none", "n/a", "na", "-", "nil", "unknown", "no")
 
 _JIRA_KEY = re.compile(r"\b([A-Z][A-Z0-9]{1,9}-\d{1,7})\b")
@@ -662,6 +662,15 @@ def enrich(item: dict) -> dict:
     if raw is None:
         raise ValueError("the model returned no usable JSON")
     res = clamp(raw, item)
+    # The draft is the last thing in the JSON: a small model leaves it out or
+    # runs out of room. Mail that waits on the user always gets one.
+    if not res.get("draft_reply") and item.get("source") == "email" \
+            and (res["reply_expected"] or item.get("needs_reply")):
+        try:
+            res["draft_reply"] = draft({**item, "ai": res})
+        except Exception as exc:  # noqa: BLE001 — the summary is still worth keeping
+            log.info("actions enrich: no draft for %s: %s", item.get("id"), exc)
+        return res
     if res.get("draft_reply"):
         src = _source_text(item)
 

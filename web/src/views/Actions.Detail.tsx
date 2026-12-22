@@ -17,12 +17,16 @@ type Props = Readonly<{
   onSnooze: (c: SnoozeChoice) => void;
   onTask: () => void;
   onItemUpdated: (it: ActionItem) => void;
-  /** a 404 from /enrich, /draft or /reply: hide what needs that endpoint */
+  /** a 404 from /enrich or /draft: hide what needs that endpoint */
   aiMissing: boolean;
   setAiMissing: (v: boolean) => void;
 }>;
 
-const is404 = (e: unknown) => /^404\b/.test(String((e as Error)?.message || ''));
+/** The server has no such endpoint. */
+const is404 = (e: unknown) => {
+  const m = String((e as Error)?.message || '');
+  return /^404\b/.test(m) && !m.includes('no such item');      // that item is gone, the endpoint is not
+};
 
 export function DetailPanel({ it, onClose, onDone, onSnooze, onTask, onItemUpdated, aiMissing, setAiMissing }: Props) {
   const d = it.detail || {};
@@ -35,7 +39,7 @@ export function DetailPanel({ it, onClose, onDone, onSnooze, onTask, onItemUpdat
   const stats = statsLabel(d);
   const thread = Array.isArray(d.thread) ? d.thread : [];
   const related = Array.isArray(d.related) ? d.related : [];
-  const replyable = !!(it.needs_reply || ai?.reply_expected || it.kind === 'mention'
+  const replyable = !!(it.source === 'email' || it.needs_reply || ai?.reply_expected || it.kind === 'mention'
     || it.kind === 'comment' || it.kind === 'page_comment' || it.kind === 'needs_reply');
 
   const [draft, setDraft] = useState<string>(ai?.draft_reply || '');
@@ -108,17 +112,16 @@ export function DetailPanel({ it, onClose, onDone, onSnooze, onTask, onItemUpdat
     setSending(true);
     try {
       const r = await actionsApi.reply(it.id, draft.trim(), ccSend ? { cc: ccSend } : {});
-      if (!r.ok) { toast.error(`Not sent: ${r.error || 'unknown error'}`); return; }
+      if (!r.ok) { toast.error(`Not sent: ${r.error || 'unknown error'}`, { description: r.hint, duration: 15000 }); return; }
       setConfirmOpen(false);
       toast.success(
-        <span>Reply posted to {meta.label}.{' '}
+        <span>{it.source === 'email' ? `Email sent to ${[...(r.to || []), ...(r.cc || [])].join(', ')}.` : `Reply posted to ${meta.label}.`}{' '}
           {r.url && <a href={r.url} target="_blank" rel="noreferrer">Open it</a>}</span>,
       );
       setDraft('');
       onDone();
     } catch (e) {
-      if (is404(e)) { setAiMissing(true); toast.info('Sending replies is not available on this server yet'); setConfirmOpen(false); }
-      else toast.error(`Send failed: ${(e as Error).message}`);
+      toast.error(`Send failed: ${(e as Error).message}`);
     } finally { setSending(false); }
   }
 
@@ -340,7 +343,7 @@ export function DetailPanel({ it, onClose, onDone, onSnooze, onTask, onItemUpdat
         {replyable && (
           <div>
             <div className="act-h4 act-h4-row">
-              <span>Reply</span>
+              <span>{it.source === 'email' && draft ? 'Draft reply' : 'Reply'}</span>
               <span className="act-spacer" />
               {!aiMissing && (
                 <span className="row tight" style={{ textTransform: 'none', letterSpacing: 0 }}>
@@ -388,11 +391,9 @@ export function DetailPanel({ it, onClose, onDone, onSnooze, onTask, onItemUpdat
             )}
             <div className="xs muted" style={{ margin: '4px 0 8px' }}>Nothing is sent until you confirm.</div>
             <div className="row tight">
-              {!aiMissing && (
-                <button type="button" disabled={!draft.trim()} onClick={() => setConfirmOpen(true)}>
-                  <Icon.Send size={12} /> Send to {meta.label}
-                </button>
-              )}
+              <button type="button" disabled={!draft.trim()} onClick={() => setConfirmOpen(true)}>
+                <Icon.Send size={12} /> {it.source === 'email' ? 'Send email' : `Send to ${meta.label}`}
+              </button>
               <button type="button" className="ghost" disabled={!draft.trim()}
                       onClick={async () => { toast[(await copyToClipboard(draft)) ? 'success' : 'error']('Copied reply'); }}>
                 Copy

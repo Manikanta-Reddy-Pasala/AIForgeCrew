@@ -245,6 +245,14 @@ class _FakeSMTP:
     def login(self, *a):
         return 235, b"ok"
 
+    def mail(self, *a):
+        return 250, b"ok"
+
+    rcpt = mail
+
+    def rset(self):
+        return 250, b"ok"
+
     def quit(self):
         pass
 

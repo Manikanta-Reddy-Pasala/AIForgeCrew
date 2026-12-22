@@ -64,6 +64,16 @@ class _FakeSMTP:
         self.sent = msg
         self.to_addrs = to_addrs
 
+    def mail(self, sender, options=()):
+        self.calls.append("mail")
+        return 250, b"ok"
+
+    def rcpt(self, to, options=()):
+        return 250, b"ok"
+
+    def rset(self):
+        return 250, b"ok"
+
     def quit(self):
         self.calls.append("quit")
 

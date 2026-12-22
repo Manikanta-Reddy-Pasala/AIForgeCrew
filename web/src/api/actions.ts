@@ -288,7 +288,7 @@ export const actionsApi = {
     }),
   /** Posts the reply in the source. Call ONLY after the user confirmed. */
   reply: (id: string, text: string, opts: { cc?: string[] } = {}) =>
-    j<{ ok: boolean; url?: string; error?: string; to?: string[]; cc?: string[] }>(`/actions/items/${enc(id)}/reply`, {
+    j<{ ok: boolean; url?: string; error?: string; hint?: string; to?: string[]; cc?: string[] }>(`/actions/items/${enc(id)}/reply`, {
       method: 'POST', headers: JSON_HDR,
       body: JSON.stringify(opts.cc ? { text, cc: opts.cc, confirm: true } : { text, confirm: true }),
     }),

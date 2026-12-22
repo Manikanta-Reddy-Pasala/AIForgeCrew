@@ -68,3 +68,21 @@ def test_ai_reads_far_into_the_mail_and_gives_a_note(monkeypatch):
     out = enrich.enrich(it.to_dict())
     assert out["note"] == "Server is down on Sunday" and out["ask"] is None
     assert "FAR-AWAY" in seen[0][1]["content"] and '"note"' in seen[0][1]["content"]
+
+
+def test_waiting_mail_gets_a_draft_when_the_model_left_it_out(monkeypatch):
+    outs = [json.dumps({"summary": "Diego asks.", "reply_expected": False}), "Yes, that works."]
+    monkeypatch.setattr(enrich, "llm_fn", lambda m, **k: outs.pop(0))
+    (it,) = scan(mail("t1@x"))
+    assert enrich.enrich(it.to_dict())["draft_reply"] == "Yes, that works."
+
+
+def test_a_failed_draft_keeps_the_summary(monkeypatch):
+    def llm(m, **k):
+        if "Return this JSON" in m[-1]["content"]:
+            return json.dumps({"summary": "Diego asks."})
+        raise RuntimeError("busy")
+    monkeypatch.setattr(enrich, "llm_fn", llm)
+    (it,) = scan(mail("t1@x"))
+    out = enrich.enrich(it.to_dict())
+    assert out["summary"] == "Diego asks." and out["draft_reply"] is None

@@ -153,9 +153,81 @@ def _as_list(v) -> list[str]:
 
 # ─────────────────────────── send (SMTP) ────────────────────────────
 
+_OWN: "dict[tuple, str]" = {}       # (imap host, user) -> address in Sent
+
+
+def _mailbox_address() -> str:
+    """My address as the mailbox's Sent folder shows it, "" when unknown. A
+    corporate login (``DOMAIN\\user``) does not say what the address is."""
+    c = _imap_conf()
+    if not c["host"] or not c["user"]:
+        return ""
+    key = (c["host"], c["user"])
+    if key not in _OWN:
+        try:
+            from .email_search import sent_from
+            srv = _imap_connect(c)
+            try:
+                srv.login(c["user"], c["password"])
+                found = sent_from(srv)
+            finally:
+                with contextlib.suppress(Exception):
+                    srv.logout()
+        except Exception:  # noqa: BLE001 — the caller says what to fill in
+            return ""
+        if not found:
+            return ""
+        _OWN[key] = found
+    return _OWN[key]
+
+
+def sender_address(c: "dict | None" = None) -> str:
+    """The address mail goes out from: From, else the login when it is an
+    address, else :func:`_mailbox_address`, else the bare login (some servers
+    complete it)."""
+    c = c or _smtp_conf()
+    if c["from"] and (c["from"] != c["user"] or "@" in c["from"]):
+        return c["from"]
+    return _mailbox_address() or c["user"]
+
+
+def _smtp_reply(exc: Exception) -> str:
+    """The server's own words from an smtplib error."""
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        return "; ".join(f"{a}: {code} {_words(m)}" for a, (code, m) in exc.recipients.items())
+    if isinstance(exc, smtplib.SMTPResponseException):
+        return f"{exc.smtp_code} {_words(exc.smtp_error)}"
+    return ""
+
+
+def _words(m) -> str:
+    return m.decode("utf-8", "replace") if isinstance(m, bytes) else str(m)
+
+
+def _sender_refused(exc: Exception) -> bool:
+    return bool(re.search(r"\b5\.7\.60\b|\b5\.1\.7\b|send ?as", _smtp_reply(exc), re.I))
+
+
+def _send_error(exc: Exception, sender: str) -> str:
+    """What the mail server said, and what to change."""
+    said = _smtp_reply(exc)
+    if not said:
+        from aiforge_core.net import tls as _net_tls
+        return _net_tls.friendly_error(exc, "email")
+    if _sender_refused(exc):
+        tip = (f"this login may not send as {sender}: set the From address in Settings → "
+               "Integrations → Email to the mailbox's own address")
+    elif re.search(r"\b5\.7\.5[47]\b|relay|not authenticated", said, re.I):
+        tip = ("the server only sends for logged-in users here: set the SMTP username and "
+               "password, usually with port 587 and STARTTLS")
+    else:
+        return f"the mail server refused it: {said}"
+    return f"the mail server refused it: {said} — {tip}"
+
+
 def _build_message(c: dict, args: dict, to: list, cc: list) -> EmailMessage:
     msg = EmailMessage()
-    msg["From"] = c["from"] or c["user"]
+    msg["From"] = c["from"]
     msg["To"] = ", ".join(to)
     if cc:
         msg["Cc"] = ", ".join(cc)
@@ -291,6 +363,17 @@ def _smtp_open(c: dict):
     return srv
 
 
+def _deliver(c: dict, msg: EmailMessage, rcpt: list) -> dict:
+    """Send ``msg``; the recipients the server refused (when it took others)."""
+    srv = _smtp_open(c)
+    try:
+        # bcc kept out of the headers, still delivered
+        return srv.send_message(msg, to_addrs=rcpt) or {}
+    finally:
+        with contextlib.suppress(Exception):
+            srv.quit()
+
+
 def email_send(args: dict, _cwd: str | None = None) -> dict:
     """Send an email via SMTP. ``args``: ``to`` (str|list, required),
     ``subject``, ``body`` (plain text or Markdown — Markdown also goes out as
@@ -317,22 +400,32 @@ def email_send(args: dict, _cwd: str | None = None) -> dict:
         return refusal
     if not to:
         return {"ok": False, "error": "missing 'to'"}
+    typed = c["from"] if c["from"] != c["user"] else ""
+    c["from"] = sender_address(c)
     try:
         msg = _build_message(c, args, to, cc)
-        srv = _smtp_open(c)
         try:
-            # bcc kept out of the headers, still delivered
-            srv.send_message(msg, to_addrs=to + cc + bcc)
-        finally:
-            with contextlib.suppress(Exception):
-                srv.quit()
+            refused = _deliver(c, msg, to + cc + bcc)
+        except smtplib.SMTPException as exc:
+            # The login looks like an address but is not the mailbox's: nothing
+            # was sent, so try the real one. A From the user typed is kept.
+            own = _mailbox_address() if not typed and _sender_refused(exc) else ""
+            if not own or own == c["from"]:
+                raise
+            c["from"] = own
+            msg.replace_header("From", own)
+            refused = _deliver(c, msg, to + cc + bcc)
         out = {"ok": True, "to": to, "cc": cc,
                "subject": str(args.get("subject") or "")}
         if msg["In-Reply-To"]:
             out["in_reply_to"] = str(msg["In-Reply-To"])
+        if c["from"] != (typed or c["user"]):
+            out["from"] = c["from"]
+        if refused:
+            out["not_delivered_to"] = sorted(refused)
         return out
     except Exception as exc:  # noqa: BLE001 — never raise into the agent loop
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": _send_error(exc, c["from"])}
 
 
 # ─────────────────────────── read (IMAP) ────────────────────────────
@@ -494,10 +587,30 @@ def email_search(args: dict, cwd: str | None = None) -> dict:
 # ─────────────────────────── connectivity test ──────────────────────
 
 def _smtp_probe(c: dict) -> None:
-    """Connect (and log in, when a user is set). Raises on failure."""
+    """Connect, log in when a user is set, and ask the server whether it takes
+    mail from me — a login that works does not mean sending does. Nothing is
+    sent: the message is dropped before its text. Raises on failure."""
+    from email.utils import parseaddr
+    sender = parseaddr(sender_address(c))[1]
     srv = _smtp_open(c)
-    with contextlib.suppress(Exception):
-        srv.quit()
+    try:
+        if not sender:
+            return
+        code, said = srv.mail(sender)
+        if code >= 500 and c["from"] == c["user"] and _mailbox_address():
+            sender = _mailbox_address()      # what email_send falls back to
+            srv.rset()
+            code, said = srv.mail(sender)
+        if code >= 400:
+            raise ValueError(_send_error(smtplib.SMTPSenderRefused(code, said, sender), sender))
+        code, said = srv.rcpt(sender)
+        if code >= 500:
+            raise ValueError(_send_error(
+                smtplib.SMTPRecipientsRefused({sender: (code, said)}), sender))
+        srv.rset()
+    finally:
+        with contextlib.suppress(Exception):
+            srv.quit()
 
 
 def _imap_probe(c: dict) -> None:
@@ -544,4 +657,4 @@ def email_test() -> dict:
     return result
 
 
-__all__ = ["email_send", "email_read", "email_search", "email_test"]
+__all__ = ["email_send", "email_read", "email_search", "email_test", "sender_address"]
