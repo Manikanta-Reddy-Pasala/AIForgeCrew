@@ -421,7 +421,7 @@ function ScanCard({ kind }: Readonly<{ kind: 'sonar' | 'blackduck' }>) {
 export function SonarCard() { return <ScanCard kind="sonar" />; }
 export function BlackduckCard() { return <ScanCard kind="blackduck" />; }
 
-// ── Email (SMTP) integration card ────────────────────────────────────────────
+// ── Email (SMTP / IMAP) integration card ─────────────────────────────────────
 export function EmailCard() {
   const [smtpHost, setSmtpHost] = useState('');
   const [smtpPort, setSmtpPort] = useState(587);
@@ -430,6 +430,12 @@ export function EmailCard() {
   const [smtpFrom, setSmtpFrom] = useState('');
   const [smtpStarttls, setSmtpStarttls] = useState(true);
   const [smtpPlain, setSmtpPlain] = useState(false);
+  const [imapHost, setImapHost] = useState('');
+  const [imapPort, setImapPort] = useState(993);
+  const [imapUser, setImapUser] = useState('');
+  const [imapPassword, setImapPassword] = useState('');
+  const [imapSsl, setImapSsl] = useState(true);
+  const [hasImapPw, setHasImapPw] = useState(false);
   const [noVerify, setNoVerify] = useState(false);
   const [hasSmtpPw, setHasSmtpPw] = useState(false);
   const [envManaged, setEnvManaged] = useState(false);
@@ -443,6 +449,14 @@ export function EmailCard() {
       setSmtpFrom(c.smtp_from || '');
       setSmtpStarttls(c.smtp_starttls !== false);
       setSmtpPlain(!!c.smtp_plain);
+      setImapHost(c.imap_host || '');
+      setImapUser(c.imap_user || '');
+      // Without a host the stored port / SSL are leftovers: keep 993 + SSL.
+      if (c.imap_host) {
+        setImapPort(c.imap_port || 993);
+        setImapSsl(c.imap_ssl !== false);
+      }
+      setHasImapPw(!!c.has_imap_password);
       setNoVerify(!!c.tls_no_verify);
       setHasSmtpPw(!!c.has_smtp_password);
       setEnvManaged(!!c.env_managed);
@@ -456,11 +470,15 @@ export function EmailCard() {
         smtp_host: smtpHost.trim(), smtp_port: smtpPort,
         smtp_user: smtpUser.trim(), smtp_from: smtpFrom.trim(),
         smtp_starttls: smtpStarttls, smtp_plain: smtpPlain,
+        imap_host: imapHost.trim(), imap_port: imapPort,
+        imap_user: imapUser.trim(), imap_ssl: imapSsl,
         tls_no_verify: noVerify,
+        ...(imapUser.trim() && imapPassword.trim() ? { imap_password: imapPassword.trim() } : {}),
         ...(smtpPassword.trim() ? { smtp_password: smtpPassword.trim() } : {}),
       });
       setHasSmtpPw(!!c.has_smtp_password);
-      setSmtpPassword('');
+      setHasImapPw(!!c.has_imap_password);
+      setSmtpPassword(''); setImapPassword('');
       toast.success('Email settings saved');
     } catch (e: any) {
       toast.error(`Save failed: ${e.message}`);
@@ -489,11 +507,12 @@ export function EmailCard() {
   return (
     <div style={{ marginTop: 6 }}>
       <div className="small muted" style={{ marginBottom: 8 }}>
-        <strong>Email</strong><TlsOffBadge on={noVerify} /> (SMTP) — chat &amp; agent tools to send
-        mail through your own provider. Sends go through the chat approval gate.
+        <strong>Email</strong><TlsOffBadge on={noVerify} /> (SMTP / IMAP) — chat &amp; agent tools to send
+        and read mail on your own provider. Sends go through the chat approval gate.
         {envManaged && <span style={{ color: 'var(--warn, #f59e0b)' }}> · currently set via env (overrides this form)</span>}
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 460 }}>
+        <div className="small" style={{ fontWeight: 600, marginTop: 2 }}>Send (SMTP)</div>
         <label className="small">Host{' '}
           <input style={inputStyle} placeholder="smtp.yourco.com"
                  value={smtpHost} onChange={e => setSmtpHost(e.target.value)} />
@@ -530,11 +549,40 @@ export function EmailCard() {
           </div>
         )}
 
+        <div className="small" style={{ fontWeight: 600, marginTop: 6 }}>
+          Read (IMAP) <span className="muted" style={{ fontWeight: 400 }}>— optional; fills the Actions inbox</span>
+        </div>
+        <label className="small">IMAP host <span className="muted">(leave blank to only send)</span>
+          <input style={inputStyle} placeholder="mail.yourco.com"
+                 value={imapHost} onChange={e => setImapHost(e.target.value)} />
+        </label>
+        {imapHost.trim() && (<>
+          <label className="small">IMAP port{' '}
+            <input style={inputStyle} type="number"
+                   value={imapPort} onChange={e => setImapPort(Number(e.target.value) || 0)} />
+          </label>
+          <label className="small">IMAP username <span className="muted">(leave blank to use the SMTP login)</span>
+            <input style={inputStyle}
+                   value={imapUser} onChange={e => setImapUser(e.target.value)} />
+          </label>
+          {imapUser.trim() && (
+            <label className="small">IMAP password{' '}
+              <input style={inputStyle} type="password"
+                     placeholder={hasImapPw ? '•••••• (leave blank to keep)' : 'paste password / app token'}
+                     value={imapPassword} onChange={e => setImapPassword(e.target.value)} />
+            </label>
+          )}
+          <label className="row small" style={{ gap: 6, alignItems: 'center' }}>
+            <input type="checkbox" checked={imapSsl} onChange={e => setImapSsl(e.target.checked)} />{' '}
+            IMAP over SSL (port 993)
+          </label>
+        </>)}
+
         <TlsNoVerifyToggle checked={noVerify} onChange={setNoVerify}
           label="Don't verify TLS certificate (insecure)" />
 
         <div className="row" style={{ gap: 8 }}>
-          <button type="button" onClick={save} disabled={busy || !smtpHost.trim()}>Save</button>
+          <button type="button" onClick={save} disabled={busy || (!smtpHost.trim() && !imapHost.trim())}>Save</button>
           <button type="button" className="ghost" onClick={test} disabled={busy}>Test connection</button>
         </div>
         <div className="xs muted">

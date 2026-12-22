@@ -39,3 +39,21 @@ def test_imap_set_no_warning(monkeypatch):
     monkeypatch.setattr(email_tool, "_smtp_probe", lambda c: None)
     monkeypatch.setattr(email_tool, "_imap_probe", lambda c: None)
     assert "warning" not in email_tool.email_test()
+
+
+def test_imap_uses_the_smtp_login_unless_it_has_its_own(monkeypatch):
+    _clean_env(monkeypatch)
+    for k in ("SMTP_USER", "SMTP_PASSWORD", "IMAP_USER", "IMAP_PASSWORD", "IMAP_SSL"):
+        monkeypatch.delenv(f"AIFORGE_{k}", raising=False)
+    base = {"smtp_host": "h.corp.example", "smtp_user": "me", "smtp_password": "sp",
+            "imap_host": "h.corp.example", "imap_ssl": True, "imap_user": "",
+            "imap_password": "leftover"}
+
+    def login(**kw):
+        monkeypatch.setattr(email_tool, "_stored", lambda: {**base, **kw})
+        c = email_tool._imap_conf()
+        return c["user"], c["password"]
+    assert login() == ("me", "sp")
+    assert login(imap_user="other", imap_password="ip") == ("other", "ip")
+    # never over an unencrypted connection
+    assert login(imap_ssl=False)[0] == ""

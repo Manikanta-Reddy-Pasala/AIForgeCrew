@@ -293,11 +293,11 @@ class EmailActionsSource(Source):
                 return "email is switched off on this install (AIFORGE_EMAIL_DISABLE)"
             smtp = email_tool._smtp_conf().get("host")
             if smtp and not self.client.conf().get("host"):
-                return ("only SMTP (sending) is set — reading mail needs an IMAP "
-                        "server (AIFORGE_IMAP_HOST)")
+                return ("only SMTP (sending) is set — reading mail needs the IMAP "
+                        "host in Settings → Integrations → Email")
         except Exception:  # noqa: BLE001
             pass
-        return "no IMAP host set (AIFORGE_IMAP_HOST)"
+        return "no IMAP host set in Settings → Integrations → Email"
 
     def _folders(self) -> "list[str]":
         f = self.cfg.get("folders")

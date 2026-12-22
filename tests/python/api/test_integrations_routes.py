@@ -259,7 +259,7 @@ def test_the_plain_relay_option_is_saved(client, store):
 
 
 def test_saving_smtp_only_keeps_a_stored_imap(client, store):
-    """The form no longer sends IMAP: an install that reads mail keeps it."""
+    """A client that sends SMTP fields only leaves IMAP alone."""
     client.put("/api/integrations/email", json={"imap_host": "imap.corp"})
     client.put("/api/integrations/email", json={"smtp_host": "smtp.corp"})
     assert store["email"]["imap_host"] == "imap.corp"

@@ -28,7 +28,7 @@ Config (env  ·  UI-store key):
   IMAP (read):
     AIFORGE_IMAP_HOST      · imap_host      mailbox host (unset ⇒ read off)
     AIFORGE_IMAP_PORT      · imap_port      default 993
-    AIFORGE_IMAP_USER      · imap_user      login user
+    AIFORGE_IMAP_USER      · imap_user      login user (default = the SMTP login)
     AIFORGE_IMAP_PASSWORD  · imap_password  login password / app token
     AIFORGE_IMAP_SSL       · imap_ssl       "1" (default) ⇒ IMAP4_SSL · "0" ⇒ plain
   AIFORGE_EMAIL_DISABLE=1    master kill switch — both tools report disabled
@@ -125,12 +125,20 @@ def _smtp_conf() -> dict:
 def _imap_conf() -> dict:
     s = _stored()
     host, port = _mail.split_host(_str_conf("AIFORGE_IMAP_HOST", s.get("imap_host")))
+    ssl = _bool_conf("AIFORGE_IMAP_SSL", s.get("imap_ssl"), True)
+    user = _str_conf("AIFORGE_IMAP_USER", s.get("imap_user"))
+    password = _secret_conf("AIFORGE_IMAP_PASSWORD", s.get("imap_password"))
+    # No IMAP username: the SMTP login (one mailbox, one account) — over TLS
+    # only. Never a leftover IMAP password with the SMTP username.
+    if host and ssl and not user:
+        smtp = _smtp_conf()
+        user, password = smtp["user"], smtp["password"]
     return {
         "host": host,
         "port": _int_conf("AIFORGE_IMAP_PORT", s.get("imap_port"), port or 993),
-        "user": _str_conf("AIFORGE_IMAP_USER", s.get("imap_user")),
-        "password": _secret_conf("AIFORGE_IMAP_PASSWORD", s.get("imap_password")),
-        "ssl": _bool_conf("AIFORGE_IMAP_SSL", s.get("imap_ssl"), True),
+        "user": user,
+        "password": password,
+        "ssl": ssl,
     }
 
 

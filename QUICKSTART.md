@@ -45,7 +45,7 @@ Model on a server with an internal TLS certificate: see
 | **Jira** | Base URL + Personal Access Token (or basic auth) | search / read / create / update / comment on issues |
 | **Confluence** | Base URL + token | search / read / create / update pages |
 | **GitLab** | Base URL + token | search / read / open & comment on MRs |
-| **Email** | SMTP host/port/user/pass/from | send email (reading is optional: `AIFORGE_IMAP_HOST`/`_USER`/`_PASSWORD`) |
+| **Email** | SMTP host/port/user/pass/from; optional IMAP host (same login unless you give another) | send email; with IMAP also read it and fill the Actions inbox |
 
 Hit **Test connection** on each. Secrets are write-only (never shown back), and an
 env var of the same name always overrides the stored value.
