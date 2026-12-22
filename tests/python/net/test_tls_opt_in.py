@@ -272,9 +272,9 @@ def _email_setup(sec, monkeypatch, flag: bool):
         "imap_host": "imap.beamtrail.com", "imap_port": 993, "imap_user": "u",
         "imap_password": "p", "imap_ssl": True, "tls_no_verify": flag}})
     from aiforge_core.runtime.tools import email_tool as E
-    monkeypatch.setattr(E.smtplib, "SMTP", _FakeSMTP)
-    monkeypatch.setattr(E.smtplib, "SMTP_SSL", _FakeSMTP)
-    monkeypatch.setattr(E.imaplib, "IMAP4_SSL", _FakeIMAP)
+    monkeypatch.setattr("smtplib.SMTP", _FakeSMTP)
+    monkeypatch.setattr("smtplib.SMTP_SSL", _FakeSMTP)
+    monkeypatch.setattr("imaplib.IMAP4_SSL", _FakeIMAP)
     _FakeSMTP.contexts.clear()
     _FakeIMAP.contexts.clear()
     return E
@@ -313,7 +313,7 @@ def test_email_cert_failure_reads_as_the_fix(_isolated, monkeypatch):
                 1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: "
                    "unable to get local issuer certificate (_ssl.c:1010)")
 
-    monkeypatch.setattr(E.smtplib, "SMTP", _Boom)
+    monkeypatch.setattr("smtplib.SMTP", _Boom)
     from aiforge_core.api.routes.integrations import integrations_email_test
     r = integrations_email_test()
     assert r["ok"] is False

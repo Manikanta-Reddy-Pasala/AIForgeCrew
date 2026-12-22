@@ -208,6 +208,7 @@ and is never written to — the environment wins. Catalogue: `.env.example`.
 | `AIFORGE_BOX_SUBNET`, `AIFORGE_OUT_SUBNET`, `AIFORGE_EGRESS_IP` | `10.251.250.0/24`, `10.251.251.0/24`, `10.251.251.250` | sandbox networks (the allowlist route refuses the box subnet and the proxy address) |
 | `AIFORGE_UI_HOSTS` | `localhost,127.0.0.1` (+ `--host`) | sandbox: the names the UI is opened by; the allowlist route refuses any other Host/Origin (DNS rebinding). Add your public name if you open the UI through one |
 | `AIFORGE_SSH_EGRESS`, `AIFORGE_SSH_PORTS` | `allowlist`, `22` | sandbox: SSH out (ssh/scp/rsync/git@) — only to allowlisted hosts (default), any host (`any`) or none (`off`), on these ports |
+| `AIFORGE_MAIL_PORTS` | `465,587,993` | sandbox: ports the Email integration (SMTP/IMAP) may use, only to allowlisted hosts; add e.g. `143` or `2525` if your server needs it, `off` closes mail |
 | `AIFORGE_EGRESS_ADMIN_TOKEN` | — (off) | sandbox: when set, changing the allowlist needs it |
 | `AIFORGE_EXTRAS` | — | optional Python extras |
 | `AIFORGE_CA_BUNDLE` | — | internal CA, PEM |
@@ -243,7 +244,8 @@ docker-compose.yml):
   asked for like that, stops with the reason instead of switching.
 - **egress** (allowlist proxy) and **ssh-egress** on 127.0.0.1: web, git over
   https/ssh, pip, npm, curl, ssh/scp/rsync reach the hosts on Settings →
-  Egress allowlist through them; LAN hosts go direct.
+  Egress allowlist through them, and so does internet SMTP/IMAP (the Email
+  integration); LAN hosts go direct.
 - **egress-ctl** keeps the list; Settings edits it through the box's API.
   With no admin token (the current choice) the agent can reach it too — the
   strict mode below is the one where it cannot.
@@ -291,6 +293,9 @@ box still uses the open network.
   allowlist as the web (`AIFORGE_SSH_EGRESS=allowlist`, the default; `any` /
   `off` exist). End-to-end SSH; nothing decrypted. **One list governs
   everything the box reaches: web, git (https or ssh), ssh, scp, rsync.**
+  The Email integration's SMTP/IMAP uses the same exit (`AIFORGE_MAIL_PORTS`,
+  465/587/993), always limited to allowlisted hosts: **add your SMTP and IMAP
+  hosts to the allowlist**.
 - **model**: a relay to the model endpoint and nothing else. run.sh points the
   box's model URL at it (`http://model:PORT/...`) and the relay at your real
   `AIFORGE_LM_BASE_URL` (TLS to an https endpoint); a loopback endpoint is

@@ -36,10 +36,10 @@ from __future__ import annotations
 import email as _email
 import contextlib
 import re
-import imaplib
 import os
-import smtplib
 from email.message import EmailMessage
+
+from aiforge_core.net import mail_exit as _mail
 
 from . import _http_integration as _http
 
@@ -107,9 +107,10 @@ def _bool_conf(env_name: str, stored_val, default: bool) -> bool:
 def _smtp_conf() -> dict:
     s = _stored()
     user = _str_conf("AIFORGE_SMTP_USER", s.get("smtp_user"))
+    host, port = _mail.split_host(_str_conf("AIFORGE_SMTP_HOST", s.get("smtp_host")))
     return {
-        "host": _str_conf("AIFORGE_SMTP_HOST", s.get("smtp_host")),
-        "port": _int_conf("AIFORGE_SMTP_PORT", s.get("smtp_port"), 587),
+        "host": host,
+        "port": _int_conf("AIFORGE_SMTP_PORT", s.get("smtp_port"), port or 587),
         "user": user,
         "password": _secret_conf("AIFORGE_SMTP_PASSWORD", s.get("smtp_password")),
         "from": _str_conf("AIFORGE_SMTP_FROM", s.get("smtp_from")) or user,
@@ -119,9 +120,10 @@ def _smtp_conf() -> dict:
 
 def _imap_conf() -> dict:
     s = _stored()
+    host, port = _mail.split_host(_str_conf("AIFORGE_IMAP_HOST", s.get("imap_host")))
     return {
-        "host": _str_conf("AIFORGE_IMAP_HOST", s.get("imap_host")),
-        "port": _int_conf("AIFORGE_IMAP_PORT", s.get("imap_port"), 993),
+        "host": host,
+        "port": _int_conf("AIFORGE_IMAP_PORT", s.get("imap_port"), port or 993),
         "user": _str_conf("AIFORGE_IMAP_USER", s.get("imap_user")),
         "password": _secret_conf("AIFORGE_IMAP_PASSWORD", s.get("imap_password")),
         "ssl": _bool_conf("AIFORGE_IMAP_SSL", s.get("imap_ssl"), True),
@@ -247,13 +249,12 @@ def _tls(c: dict):
 def _smtp_open(c: dict):
     """A connected, authenticated SMTP session (STARTTLS or implicit SSL)."""
     if c["starttls"]:
-        srv = smtplib.SMTP(c["host"], c["port"], timeout=_TIMEOUT_S)
+        srv = _mail.smtp(c["host"], c["port"], timeout=_TIMEOUT_S)
         srv.ehlo()
         srv.starttls(context=_tls(c))
         srv.ehlo()
     else:
-        srv = smtplib.SMTP_SSL(c["host"], c["port"], timeout=_TIMEOUT_S,
-                               context=_tls(c))
+        srv = _mail.smtp(c["host"], c["port"], timeout=_TIMEOUT_S, context=_tls(c))
     if c["user"]:
         srv.login(c["user"], c["password"])
     return srv
@@ -373,9 +374,8 @@ def _imap_connect(c: dict):
     _ref = _egress.allow("email", str(c.get("host") or ""))
     if _ref is not None:
         raise OSError(f"egress refused IMAP: {_ref.get('error')}")
-    return (imaplib.IMAP4_SSL(c["host"], c["port"], timeout=_TIMEOUT_S,
-                              ssl_context=_tls(c)) if c["ssl"]
-            else imaplib.IMAP4(c["host"], c["port"], timeout=_TIMEOUT_S))
+    return _mail.imap(c["host"], c["port"], timeout=_TIMEOUT_S,
+                      context=_tls(c) if c["ssl"] else None)
 
 
 _READ_LIMIT_MAX = 50
@@ -476,7 +476,7 @@ def email_search(args: dict, cwd: str | None = None) -> dict:
 def _smtp_probe(c: dict) -> None:
     """Connect (and log in, when a user is set). Raises on failure."""
     if c["starttls"]:
-        srv = smtplib.SMTP(c["host"], c["port"], timeout=_TIMEOUT_S)
+        srv = _mail.smtp(c["host"], c["port"], timeout=_TIMEOUT_S)
         try:
             srv.ehlo()
             srv.starttls(context=_tls(c))
@@ -487,8 +487,7 @@ def _smtp_probe(c: dict) -> None:
             with contextlib.suppress(Exception):
                 srv.quit()
         return
-    srv = smtplib.SMTP_SSL(c["host"], c["port"], timeout=_TIMEOUT_S,
-                               context=_tls(c))
+    srv = _mail.smtp(c["host"], c["port"], timeout=_TIMEOUT_S, context=_tls(c))
     try:
         if c["user"]:
             srv.login(c["user"], c["password"])

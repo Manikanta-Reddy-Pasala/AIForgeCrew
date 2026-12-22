@@ -1,5 +1,6 @@
-"""The box's SSH exit (`./run.sh --isolated`): an HTTP CONNECT proxy that opens
-SSH connections ONLY — port 22 (AIFORGE_SSH_PORTS) — and nothing else.
+"""The box's SSH and mail exit: an HTTP CONNECT proxy that opens SSH — port 22
+(AIFORGE_SSH_PORTS) — and mail submission / IMAP over TLS — 465, 587, 993
+(AIFORGE_MAIL_PORTS) — and nothing else.
 
 The box has no route out. Web traffic leaves through the allowlist proxy;
 `ssh`, `scp`, `rsync` and `git@host:` leave through here: the box's ssh
@@ -12,8 +13,12 @@ service to CONNECT host:22.
   AIFORGE_SSH_EGRESS=any        SSH to any host
   AIFORGE_SSH_EGRESS=off        no SSH out at all
 
+Mail (the Email integration, aiforge_core/net/mail_exit.py) is not governed by
+that switch: always and only hosts on the allowlist. AIFORGE_MAIL_PORTS=off
+closes it.
+
 Only CONNECT is served, only to the allowed ports, and the bytes are relayed
-untouched (end-to-end SSH, nothing decrypted). Stdlib only.
+untouched (end-to-end SSH / TLS, nothing decrypted). Stdlib only.
 """
 from __future__ import annotations
 
@@ -50,6 +55,12 @@ def ports() -> set[int]:
     return out or {22}
 
 
+def mail_ports() -> set[int]:
+    """Not port 25 by default: that is server-to-server relay, not submission."""
+    raw = (os.environ.get("AIFORGE_MAIL_PORTS") or "465,587,993").split(",")
+    return {int(p) for p in (x.strip() for x in raw) if p.isdigit() and 0 < int(p) < 65536}
+
+
 def _policy() -> tuple[list[str], bool]:
     """(hosts, allow_all) from the controller's file, re-read per connection
     so a Settings change applies at once. Unreadable: nothing, switch off."""
@@ -68,11 +79,15 @@ def _allowlist() -> list[str]:
 
 def allowed(host: str, port: int) -> str | None:
     """None when ``host:port`` may be opened, else why not."""
-    m = mode()
-    if m == "off":
-        return "SSH out is off (AIFORGE_SSH_EGRESS=off)"
-    if port not in ports():
-        return f"only SSH ports {sorted(ports())} are opened here"
+    if port in ports():
+        m = mode()
+        if m == "off":
+            return "SSH out is off (AIFORGE_SSH_EGRESS=off)"
+    elif port in mail_ports():
+        m = "allowlist"
+    else:
+        return (f"only SSH ports {sorted(ports())} (AIFORGE_SSH_PORTS) and mail ports "
+                f"{sorted(mail_ports())} (AIFORGE_MAIL_PORTS) are opened here")
     h = host.lower().rstrip(".")
     try:
         ip = ipaddress.ip_address(h.strip("[]"))
@@ -216,7 +231,7 @@ async def _handle(reader, writer):
 
 async def main():
     server = await asyncio.start_server(handle, HOST, PORT)
-    print(f"ssh-egress: listening on {PORT}, mode={mode()}, ports={sorted(ports())}",
+    print(f"ssh-egress: listening on {PORT}, mode={mode()}, ports={sorted(ports())}, mail={sorted(mail_ports())}",
           file=sys.stderr, flush=True)
     async with server:
         await server.serve_forever()

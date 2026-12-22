@@ -423,11 +423,14 @@ def integrations_email_set(body: _EmailCfg) -> dict:
     """Persist Email (SMTP/IMAP) settings. An empty/omitted password keeps the
     existing one (so re-saving the form doesn't wipe the secret)."""
     from aiforge_core.config import integrations
+    from aiforge_core.net.mail_exit import split_host
     patch: dict = {}
     for f in ("smtp_host", "smtp_user", "smtp_from", "imap_host", "imap_user"):
         v = getattr(body, f)
         if v is not None:
-            patch[f] = v.strip()
+            # A URL or host:port is saved as the bare name: as typed it would
+            # not resolve ("Name or service not known").
+            patch[f] = split_host(v)[0] if f.endswith("_host") else v.strip()
     for f in ("smtp_port", "imap_port"):
         v = getattr(body, f)
         if v is not None:

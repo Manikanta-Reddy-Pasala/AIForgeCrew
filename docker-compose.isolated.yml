@@ -178,6 +178,8 @@ services:
     environment:
       - AIFORGE_SSH_EGRESS=${AIFORGE_SSH_EGRESS:-allowlist}
       - AIFORGE_SSH_PORTS=${AIFORGE_SSH_PORTS:-22}
+      # SMTP / IMAP of the Email integration: allowlisted hosts only.
+      - AIFORGE_MAIL_PORTS=${AIFORGE_MAIL_PORTS:-465,587,993}
     volumes:
       - egress-policy:/policy:ro
 
