@@ -23,6 +23,8 @@ Config (env  ·  UI-store key):
     AIFORGE_SMTP_PASSWORD  · smtp_password  login password / app token
     AIFORGE_SMTP_FROM      · smtp_from      From address (default = SMTP_USER)
     AIFORGE_SMTP_STARTTLS  · smtp_starttls  "1" (default) STARTTLS · "0" ⇒ implicit SSL
+    AIFORGE_SMTP_PLAIN     · smtp_plain     "1" ⇒ no encryption, no login: an internal
+                                            relay (often port 25); wins over STARTTLS
   IMAP (read):
     AIFORGE_IMAP_HOST      · imap_host      mailbox host (unset ⇒ read off)
     AIFORGE_IMAP_PORT      · imap_port      default 993
@@ -37,6 +39,7 @@ import email as _email
 import contextlib
 import re
 import os
+import smtplib
 from email.message import EmailMessage
 
 from aiforge_core.net import mail_exit as _mail
@@ -115,6 +118,7 @@ def _smtp_conf() -> dict:
         "password": _secret_conf("AIFORGE_SMTP_PASSWORD", s.get("smtp_password")),
         "from": _str_conf("AIFORGE_SMTP_FROM", s.get("smtp_from")) or user,
         "starttls": _bool_conf("AIFORGE_SMTP_STARTTLS", s.get("smtp_starttls"), True),
+        "plain": _bool_conf("AIFORGE_SMTP_PLAIN", s.get("smtp_plain"), False),
     }
 
 
@@ -247,16 +251,35 @@ def _tls(c: dict):
 
 
 def _smtp_open(c: dict):
-    """A connected, authenticated SMTP session (STARTTLS or implicit SSL)."""
-    if c["starttls"]:
-        srv = _mail.smtp(c["host"], c["port"], timeout=_TIMEOUT_S)
-        srv.ehlo()
-        srv.starttls(context=_tls(c))
-        srv.ehlo()
-    else:
-        srv = _mail.smtp(c["host"], c["port"], timeout=_TIMEOUT_S, context=_tls(c))
-    if c["user"]:
-        srv.login(c["user"], c["password"])
+    """A connected SMTP session, logged in when a user is set: STARTTLS,
+    implicit SSL, or — for an internal relay (``plain``) — no encryption."""
+    if c.get("plain"):
+        # The password would cross the network readable: never send it.
+        if c["user"]:
+            raise ValueError("'No encryption' is for a relay without login: clear the "
+                             "SMTP username (keep the From address), or use STARTTLS")
+        if not c["from"]:
+            raise ValueError("set the From address: a relay without login has no "
+                             "username to take it from")
+        return _mail.smtp(c["host"], c["port"], timeout=_TIMEOUT_S)
+    srv = _mail.smtp(c["host"], c["port"], timeout=_TIMEOUT_S,
+                     context=None if c["starttls"] else _tls(c))
+    try:
+        if c["starttls"]:
+            srv.ehlo()
+            try:
+                srv.starttls(context=_tls(c))
+            except smtplib.SMTPNotSupportedError as exc:
+                raise OSError(f"{c['host']}:{c['port']} does not offer STARTTLS — for an "
+                              "internal relay without login, turn on 'No encryption' in "
+                              "the Email settings") from exc
+            srv.ehlo()
+        if c["user"]:
+            srv.login(c["user"], c["password"])
+    except BaseException:
+        with contextlib.suppress(Exception):
+            srv.close()
+        raise
     return srv
 
 
@@ -475,25 +498,9 @@ def email_search(args: dict, cwd: str | None = None) -> dict:
 
 def _smtp_probe(c: dict) -> None:
     """Connect (and log in, when a user is set). Raises on failure."""
-    if c["starttls"]:
-        srv = _mail.smtp(c["host"], c["port"], timeout=_TIMEOUT_S)
-        try:
-            srv.ehlo()
-            srv.starttls(context=_tls(c))
-            srv.ehlo()
-            if c["user"]:
-                srv.login(c["user"], c["password"])
-        finally:
-            with contextlib.suppress(Exception):
-                srv.quit()
-        return
-    srv = _mail.smtp(c["host"], c["port"], timeout=_TIMEOUT_S, context=_tls(c))
-    try:
-        if c["user"]:
-            srv.login(c["user"], c["password"])
-    finally:
-        with contextlib.suppress(Exception):
-            srv.quit()
+    srv = _smtp_open(c)
+    with contextlib.suppress(Exception):
+        srv.quit()
 
 
 def _imap_probe(c: dict) -> None:

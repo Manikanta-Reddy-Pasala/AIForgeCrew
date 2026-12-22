@@ -380,6 +380,7 @@ class _EmailCfg(BaseModel):
     smtp_password: str | None = None   # write-only; omitted on read
     smtp_from: str | None = None
     smtp_starttls: bool | None = None
+    smtp_plain: bool | None = None      # no encryption, no login (internal relay)
     imap_host: str | None = None
     imap_port: int | None = None
     imap_user: str | None = None
@@ -406,6 +407,8 @@ def integrations_email_get() -> dict:
         "smtp_from": os.environ.get("AIFORGE_SMTP_FROM") or stored.get("smtp_from", ""),
         "smtp_starttls": _env_truthy("AIFORGE_SMTP_STARTTLS")
                          if os.environ.get("AIFORGE_SMTP_STARTTLS") else bool(stored.get("smtp_starttls", True)),
+        "smtp_plain": _env_truthy("AIFORGE_SMTP_PLAIN")
+                      if os.environ.get("AIFORGE_SMTP_PLAIN") else bool(stored.get("smtp_plain", False)),
         "imap_host": os.environ.get("AIFORGE_IMAP_HOST") or stored.get("imap_host", ""),
         "imap_port": int(os.environ.get("AIFORGE_IMAP_PORT") or stored.get("imap_port") or 993),
         "imap_user": os.environ.get("AIFORGE_IMAP_USER") or stored.get("imap_user", ""),
@@ -435,7 +438,7 @@ def integrations_email_set(body: _EmailCfg) -> dict:
         v = getattr(body, f)
         if v is not None:
             patch[f] = int(v)
-    for f in ("smtp_starttls", "imap_ssl"):
+    for f in ("smtp_starttls", "smtp_plain", "imap_ssl"):
         v = getattr(body, f)
         if v is not None:
             patch[f] = bool(v)

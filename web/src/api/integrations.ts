@@ -15,7 +15,7 @@ export type ScanKind = 'sonar' | 'blackduck';
 
 export type EmailCfg = {
   smtp_host: string; smtp_port: number; smtp_user: string; smtp_from: string;
-  smtp_starttls: boolean;
+  smtp_starttls: boolean; smtp_plain?: boolean;
   imap_host: string; imap_port: number; imap_user: string; imap_ssl: boolean;
   has_smtp_password: boolean; has_imap_password: boolean; env_managed: boolean;
   tls_no_verify?: boolean;
@@ -131,7 +131,7 @@ export const integrationsApi = {
   getEmail: () => j<EmailCfg>('/integrations/email'),
   setEmail: (cfg: {
     smtp_host?: string; smtp_port?: number; smtp_user?: string; smtp_password?: string;
-    smtp_from?: string; smtp_starttls?: boolean;
+    smtp_from?: string; smtp_starttls?: boolean; smtp_plain?: boolean;
     imap_host?: string; imap_port?: number; imap_user?: string; imap_password?: string;
     imap_ssl?: boolean; tls_no_verify?: boolean;
   }) =>

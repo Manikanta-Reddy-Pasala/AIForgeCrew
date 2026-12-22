@@ -429,6 +429,7 @@ export function EmailCard() {
   const [smtpPassword, setSmtpPassword] = useState('');
   const [smtpFrom, setSmtpFrom] = useState('');
   const [smtpStarttls, setSmtpStarttls] = useState(true);
+  const [smtpPlain, setSmtpPlain] = useState(false);
   const [imapHost, setImapHost] = useState('');
   const [imapPort, setImapPort] = useState(993);
   const [imapUser, setImapUser] = useState('');
@@ -447,6 +448,7 @@ export function EmailCard() {
       setSmtpUser(c.smtp_user || '');
       setSmtpFrom(c.smtp_from || '');
       setSmtpStarttls(c.smtp_starttls !== false);
+      setSmtpPlain(!!c.smtp_plain);
       setImapHost(c.imap_host || '');
       setImapPort(c.imap_port || 993);
       setImapUser(c.imap_user || '');
@@ -464,7 +466,7 @@ export function EmailCard() {
       const c = await integrationsApi.setEmail({
         smtp_host: smtpHost.trim(), smtp_port: smtpPort,
         smtp_user: smtpUser.trim(), smtp_from: smtpFrom.trim(),
-        smtp_starttls: smtpStarttls,
+        smtp_starttls: smtpStarttls, smtp_plain: smtpPlain,
         imap_host: imapHost.trim(), imap_port: imapPort,
         imap_user: imapUser.trim(), imap_ssl: imapSsl,
         tls_no_verify: noVerify,
@@ -530,9 +532,19 @@ export function EmailCard() {
                  value={smtpFrom} onChange={e => setSmtpFrom(e.target.value)} />
         </label>
         <label className="row small" style={{ gap: 6, alignItems: 'center' }}>
-          <input type="checkbox" checked={smtpStarttls} onChange={e => setSmtpStarttls(e.target.checked)} />{' '}
+          <input type="checkbox" checked={smtpStarttls && !smtpPlain} disabled={smtpPlain}
+                 onChange={e => setSmtpStarttls(e.target.checked)} />{' '}
           STARTTLS (port 587) — uncheck for implicit SSL (port 465)
         </label>
+        <label className="row small" style={{ gap: 6, alignItems: 'center' }}>
+          <input type="checkbox" checked={smtpPlain} onChange={e => setSmtpPlain(e.target.checked)} />{' '}
+          No encryption — internal relay without login (port 25)
+        </label>
+        {smtpPlain && (
+          <div className="xs" style={{ color: 'var(--warn, #f59e0b)' }}>
+            Mail crosses your network readable. Clear the username and fill in the From address.
+          </div>
+        )}
 
         <div className="small" style={{ fontWeight: 600, marginTop: 6 }}>IMAP (read)</div>
         <label className="small">Host{' '}

@@ -27,7 +27,7 @@ FIELDS: dict[str, tuple[str, ...]] = {
     "blackduck": ("base_url", "has_token", "env_managed"),
     # The server's own names (_EmailCfg): smtp_* / imap_*, not host/port/user.
     "email": ("smtp_host", "smtp_port", "smtp_user", "smtp_from", "smtp_starttls",
-              "has_smtp_password", "imap_host", "imap_port", "imap_user", "imap_ssl",
+              "smtp_plain", "has_smtp_password", "imap_host", "imap_port", "imap_user", "imap_ssl",
               "has_imap_password", "env_managed"),
 }
 
@@ -41,8 +41,8 @@ SETTABLE: dict[str, tuple[str, ...]] = {
     "sonar": ("base_url", "token"),
     "blackduck": ("base_url", "token"),
     "email": ("smtp_host", "smtp_port", "smtp_user", "smtp_password", "smtp_from",
-              "smtp_starttls", "imap_host", "imap_port", "imap_user", "imap_password",
-              "imap_ssl"),
+              "smtp_starttls", "smtp_plain", "imap_host", "imap_port", "imap_user",
+              "imap_password", "imap_ssl"),
 }
 
 SECRET_KEYS = ("token", "password", "secret")

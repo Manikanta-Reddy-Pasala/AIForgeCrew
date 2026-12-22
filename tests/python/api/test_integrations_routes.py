@@ -252,6 +252,12 @@ def test_email_settings_are_saved_and_read_back(client, store):
     assert "pw2" not in str(body)
 
 
+def test_the_plain_relay_option_is_saved(client, store):
+    assert client.get("/api/integrations/email").json()["smtp_plain"] is False
+    body = client.put("/api/integrations/email", json={"smtp_plain": True}).json()
+    assert body["smtp_plain"] is True
+
+
 def test_re_saving_email_keeps_both_passwords(client, store):
     client.put("/api/integrations/email",
                json={"smtp_password": "pw1", "imap_password": "pw2"})
