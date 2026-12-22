@@ -23,6 +23,7 @@ periodic loop (every 60 s) ─► scanner.tick ─► due? (interval_s, default 
 | `unanswered.py` | `needs_reply(thread, identity)` — the one "waiting on you" rule |
 | `scanner.py` | `scan_all`, `scan_one`, `tick`, `status`, periodic registration |
 | `sources/` | one module per system: `jira.py`, `confluence.py`, `email.py` |
+| `mail_topics.py` | recent mail grouped by topic with summaries (`GET/POST /api/actions/mail-topics?window=today\|7d`) |
 | `mail_sort.py` | sort Jira / Confluence / Teams notification mail into IMAP folders (preview / apply / undo / auto) |
 
 ## Adding a source (Confluence, Email)

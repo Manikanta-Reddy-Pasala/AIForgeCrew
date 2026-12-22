@@ -13,6 +13,8 @@
 * ``POST /api/actions/items/{id}/enrich?force=1`` — AI summary etc. (sync)
 * ``POST /api/actions/items/{id}/draft``   — ``{"tone", "instructions"}`` → ``{"draft"}``
 * ``POST /api/actions/items/{id}/reply``   — ``{"text", "confirm": true, "to"?}``
+* ``GET/POST /api/actions/mail-topics?window=today|7d`` — recent mail by topic
+  (POST starts the AI pass in the background)
 * ``POST /api/actions/mail-sort/preview``  — ``{"folders"?, "since_days"?}`` (read-only)
 * ``POST /api/actions/mail-sort/apply``    — ``{"confirm": true, "folders"?, "since_days"?,
   "targets"?, "folder_names"?}``
@@ -196,6 +198,28 @@ def actions_mark_seen(body: _MarkSeen) -> dict:
     n = store.mark_seen(source=body.source, section=body.section,
                         needs_reply=body.needs_reply)
     return {"ok": True, "updated": n}
+
+
+def _window(window: str) -> str:
+    from aiforge_core.actions import mail_topics
+    if window not in mail_topics.WINDOWS:
+        raise HTTPException(400, f"window must be one of {', '.join(mail_topics.WINDOWS)}")
+    return window
+
+
+@router.get("/api/actions/mail-topics")
+def actions_mail_topics(window: str = "7d") -> dict:
+    from aiforge_core.actions import mail_topics
+    return mail_topics.view(_window(window))
+
+
+@router.post("/api/actions/mail-topics")
+def actions_mail_topics_start(window: str = "7d") -> dict:
+    from aiforge_core.actions import enrich, mail_topics
+    _window(window)
+    if not enrich.model_configured():
+        raise HTTPException(409, "no AI model configured (Settings → Models)")
+    return {"started": mail_topics.kick(window)}
 
 
 @router.post("/api/actions/mail-sort/preview")

@@ -9,6 +9,7 @@ import { Icon } from '../icons';
 import { ItemRow, SrcIcon, type SnoozeChoice } from './Actions.Item';
 import { DetailPanel } from './Actions.Detail';
 import { SettingsDrawer } from './Actions.Settings';
+import { MailTopicsView } from './Actions.Topics';
 import { MailSortModal, type MailSortView } from './Actions.MailSort';
 import {
   TAB_ORDER, TAB_SOURCE, TAB_SECTIONS, TAB_LABEL, tabFromHash, waitingSection,
@@ -98,6 +99,7 @@ export default function Actions() {
   const [scanPoll, setScanPoll] = useState(false);
   const [aiMissing, setAiMissing] = useState(false);
   const [sortView, setSortView] = useState<MailSortView | null>(null);
+  const [byTopic, setByTopic] = useState(false);
   const [, setTick] = useState(0);
 
   // Tab change → reset the per-tab filters ("All" defaults to today).
@@ -158,6 +160,7 @@ export default function Actions() {
     } catch (e) { toast.error(`Scan failed: ${(e as Error).message}`); }
   }
 
+  const topics = tab === 'mail' && byTopic;
   const list = items.data?.items || [];
   const visible = tab === 'waiting' && sub !== 'all' ? list.filter(i => waitingSection(i) === sub) : list;
 
@@ -307,7 +310,14 @@ export default function Actions() {
           </nav>
 
           <div className="act-filters">
-            {subs.length > 0 && <>
+            {tab === 'mail' && <>
+              <span className="act-flabel">View</span>
+              <div className="act-seg">
+                <button type="button" className={byTopic ? '' : 'on'} onClick={() => setByTopic(false)}>List</button>
+                <button type="button" className={byTopic ? 'on' : ''} onClick={() => setByTopic(true)}>By topic</button>
+              </div>
+            </>}
+            {subs.length > 0 && !topics && <>
               <span className="act-flabel">Show</span>
               <div className="act-seg">
                 {['all', ...subs].map(v => (
@@ -323,28 +333,29 @@ export default function Actions() {
               <button type="button" className={time === 'today' ? 'on' : ''} onClick={() => setTime('today')}>Today</button>
               <button type="button" className={time === '7d' ? 'on' : ''} onClick={() => setTime('7d')}>7 days</button>
             </div>
-            <label className="act-check"><input type="checkbox" checked={showDone} onChange={e => setShowDone(e.target.checked)} /> Show done</label>
+            {!topics && <label className="act-check"><input type="checkbox" checked={showDone} onChange={e => setShowDone(e.target.checked)} /> Show done</label>}
             {tab === 'mail' && st?.sources?.email?.configured && (
               <button type="button" className="ghost sm act-ms-btn" onClick={() => setSortView('preview')}
                       title="Move Jira, Confluence, Teams and keyword-rule emails into their own folders">
                 <Icon.Folder size={12} /> Sort mail into folders
               </button>
             )}
-            <div className="act-search">
+            {!topics && <div className="act-search">
               <Icon.Search size={14} />
               <input value={qText} onChange={e => setQText(e.target.value)} placeholder="Search title, person, key…" />
               {qText && <button type="button" className="icon" aria-label="Clear search" onClick={() => setQText('')}><Icon.X size={12} /></button>}
-            </div>
+            </div>}
           </div>
 
           <div className={`act-work${sel ? '' : ' nodetail'}`}>
             <div>
-              {items.isLoading && <div className="act-section"><div className="skeleton" style={{ height: 160, margin: 12 }} /></div>}
-              {items.isError && (
+              {topics && <MailTopicsView window={time} selId={selId} onOpen={id => { setSelOverride(null); setSelId(cur => (cur === id ? null : id)); }} />}
+              {!topics && items.isLoading && <div className="act-section"><div className="skeleton" style={{ height: 160, margin: 12 }} /></div>}
+              {!topics && items.isError && (
                 <div className="act-section"><div className="act-emptytxt" style={{ color: 'var(--err)' }}>
                   Could not load actions: {(items.error as Error).message}</div></div>
               )}
-              {!items.isLoading && !items.isError && groups.length === 0 && (
+              {!topics && !items.isLoading && !items.isError && groups.length === 0 && (
                 <div className="act-section">
                   <div className="empty">
                     <div className="empty-icon"><Icon.Check size={18} /></div>
@@ -354,7 +365,7 @@ export default function Actions() {
                   </div>
                 </div>
               )}
-              {groups.map(g => (
+              {!topics && groups.map(g => (
                 <div className="act-section" key={g.key}>
                   <div className={`act-sec-head${g.urgent ? ' urgent' : ''}`}>
                     {g.urgent ? <span style={{ color: 'var(--err)' }}>●</span> : g.source ? <SrcIcon source={g.source} small /> : null}

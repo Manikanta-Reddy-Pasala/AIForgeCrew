@@ -239,6 +239,17 @@ export interface MailSortUndo {
   errors?: string[];
 }
 
+export interface MailTopicMail {
+  subject: string; from: string; at: number; count: number;
+  item_id?: string | null; waiting?: boolean; tagged?: boolean;
+}
+export interface MailTopic { topic: string; summary: string; action?: string | null; note?: string | null; mails: MailTopicMail[] }
+export type MailTopicWindow = 'today' | '7d';
+export interface MailTopics {
+  running: boolean; topics: MailTopic[]; at?: number | null; error: string;
+  mails: number; stale: boolean; model: boolean;
+}
+
 export interface ItemQuery {
   source?: string;
   section?: string;
@@ -295,6 +306,8 @@ export const actionsApi = {
   /** Email only: who a reply goes to (sender) and who is copied (reply-all). */
   recipients: (id: string) =>
     j<{ to: string[]; cc: string[] }>(`/actions/items/${enc(id)}/recipients`),
+  mailTopics: (w: MailTopicWindow) => j<MailTopics>(`/actions/mail-topics?window=${w}`),
+  mailTopicsStart: (w: MailTopicWindow) => j<{ started: boolean }>(`/actions/mail-topics?window=${w}`, { method: 'POST' }),
   mailSortPreview: (body: { folders?: string[]; since_days?: number; folder_names?: Partial<Record<MailSortTarget, string>> } = {}) =>
     j<MailSortPreview>('/actions/mail-sort/preview', {
       method: 'POST', headers: JSON_HDR, body: JSON.stringify(body),

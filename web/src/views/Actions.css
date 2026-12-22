@@ -237,6 +237,13 @@
 .act-kw-row { display: flex; gap: 6px; align-items: center; }
 .act-kw-row select { width: auto; flex: 0 0 auto; }
 .act-kw-row input { flex: 1; min-width: 0; }
+.act-tp-bar { align-items: center; margin-bottom: 8px; }
+.act-tp { padding: 10px 14px; font-size: var(--fs-sm); display: flex; flex-direction: column; gap: 5px; }
+.act-tp-ai { color: var(--ai-ink); font-weight: 600; }
+.act-tp ul { margin: 4px 0 0; padding-left: 18px; font-size: var(--fs-xs); }
+.act-tp li { padding: 2px 0; }
+.act-tp li .chip { margin-left: 6px; }
+.act-tp .act-linkbtn.on { font-weight: 600; }
 .act-ms-names { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; align-items: center; font-size: var(--fs-sm); }
 
 /* per-source scan problems, readable without hovering */
