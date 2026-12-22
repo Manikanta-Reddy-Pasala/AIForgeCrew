@@ -46,7 +46,7 @@ function SourceChips({ status }: Readonly<{ status?: ActionStatus }>) {
         if (!st || !st.configured) {
           return (
             <span key={name} className="act-src-chip off" title={st?.not_configured_reason || ''}>
-              <SrcIcon source={name} />{m.label}<span className="st">{st?.not_configured_reason?.startsWith('only SMTP') ? 'needs IMAP' : 'not configured'}</span>
+              <SrcIcon source={name} />{m.label}<span className="st">{st?.not_configured_reason?.startsWith('only SMTP') ? 'send only' : 'not configured'}</span>
               <Link to={SETTINGS_LINK} className="xs">Connect →</Link>
             </span>
           );

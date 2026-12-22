@@ -1,5 +1,5 @@
 """The box's SSH and mail exit: an HTTP CONNECT proxy that opens SSH — port 22
-(AIFORGE_SSH_PORTS) — and mail submission / IMAP over TLS — 465, 587, 993
+(AIFORGE_SSH_PORTS) — and mail (SMTP / IMAP) — 25, 465, 587, 993
 (AIFORGE_MAIL_PORTS) — and nothing else.
 
 The box has no route out. Web traffic leaves through the allowlist proxy;
@@ -56,8 +56,8 @@ def ports() -> set[int]:
 
 
 def mail_ports() -> set[int]:
-    """Not port 25 by default: that is server-to-server relay, not submission."""
-    raw = (os.environ.get("AIFORGE_MAIL_PORTS") or "465,587,993").split(",")
+    """25 is for a company relay; like the others, allowlisted hosts only."""
+    raw = (os.environ.get("AIFORGE_MAIL_PORTS") or "25,465,587,993").split(",")
     return {int(p) for p in (x.strip() for x in raw) if p.isdigit() and 0 < int(p) < 65536}
 
 

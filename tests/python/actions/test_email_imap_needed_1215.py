@@ -1,5 +1,5 @@
-"""Email with only SMTP set (12-15): Test connection passes but warns that
-reading needs IMAP; the Actions status says why email is not configured."""
+"""Email with only SMTP set: Test connection passes with no warning (sending
+only is a complete setup); the Actions status says why email is not configured."""
 from __future__ import annotations
 
 from aiforge_core.actions import scanner
@@ -12,19 +12,13 @@ def _clean_env(monkeypatch):
         monkeypatch.delenv(k, raising=False)
 
 
-def test_guess():
-    assert email_tool.imap_host_guess("smtp.beamtrail.com") == "imap.beamtrail.com"
-    assert email_tool.imap_host_guess("mail.corp.io") == "mail.corp.io"
-    assert email_tool.imap_host_guess("relay.corp.io") == ""
-
-
-def test_smtp_only_test_warns(monkeypatch):
+def test_smtp_only_is_enough(monkeypatch):
     _clean_env(monkeypatch)
     integrations.set_("email", {"smtp_host": "smtp.beamtrail.com"})
     monkeypatch.setattr(email_tool, "_smtp_probe", lambda c: None)
     r = email_tool.email_test()
     assert r["ok"] and r["imap"] is None
-    assert "IMAP" in r["warning"] and "imap.beamtrail.com" in r["warning"]
+    assert "warning" not in r
 
 
 def test_actions_status_says_why(monkeypatch):

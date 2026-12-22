@@ -152,6 +152,8 @@ def test_the_exit_opens_mail_only_to_allowlisted_hosts(exit_mod, monkeypatch, tm
         monkeypatch.setenv("AIFORGE_SSH_EGRESS", m)
         assert exit_mod.allowed("smtp.corp.example", 587) is None
         assert "not on the network allowlist" in exit_mod.allowed("evil.example", 587)
-    assert "mail ports" in exit_mod.allowed("smtp.corp.example", 25)
+    assert exit_mod.allowed("smtp.corp.example", 25) is None
+    assert "not on the network allowlist" in exit_mod.allowed("evil.example", 25)
+    assert "mail ports" in exit_mod.allowed("smtp.corp.example", 2525)
     monkeypatch.setenv("AIFORGE_MAIL_PORTS", "off")
     assert exit_mod.allowed("smtp.corp.example", 587)

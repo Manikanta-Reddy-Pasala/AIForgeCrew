@@ -536,7 +536,7 @@ def email_test() -> dict:
     smtp_c, imap_c = _smtp_conf(), _imap_conf()
     if not smtp_c["host"] and not imap_c["host"]:
         return {"ok": False, "error": "email_not_configured",
-                "hint": "set an SMTP host (send) and/or an IMAP host (read)"}
+                "hint": "set an SMTP host"}
     sides = {"smtp": _probe_side(smtp_c, _smtp_probe),
              "imap": _probe_side(imap_c, _imap_probe)}
     errors = [v["error"] for v in sides.values()
@@ -544,24 +544,7 @@ def email_test() -> dict:
     result: dict = {"ok": not errors, **sides}
     if errors:
         result["error"] = "; ".join(errors)
-    if smtp_c["host"] and not imap_c["host"]:
-        # Sending works, but nothing can READ mail: the Actions inbox, mail
-        # sorting and email_read all need IMAP. Say so instead of a bare ✓.
-        guess = imap_host_guess(smtp_c["host"])
-        result["warning"] = (
-            "Only SMTP (sending) is set. Reading mail — the Actions inbox, "
-            "mail sorting, email_read — needs the IMAP host too"
-            + (f" (often {guess}, port 993)" if guess else "") + ".")
     return result
-
-
-def imap_host_guess(smtp_host: str) -> str:
-    """``smtp.x.com`` → ``imap.x.com`` (a hint only, never used to connect)."""
-    h = (smtp_host or "").strip().lower()
-    for pre in ("smtp.", "mail.", "smtp-mail.", "smtps."):
-        if h.startswith(pre):
-            return "imap." + h[len(pre):] if pre != "mail." else h
-    return ""
 
 
 __all__ = ["email_send", "email_read", "email_search", "email_test"]
