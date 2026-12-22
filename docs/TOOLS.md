@@ -250,7 +250,8 @@ finished jobs, and only while one of the two servers is configured.
 
 | Tool | Args | Does | Gate |
 |---|---|---|---|
-| `email_read` | `{query, limit, folder}` | read inbox via IMAP | RO |
+| `email_read` | `{query, limit, folder, unseen_only}` | read / search mail via IMAP (server-side: subject, sender, text; `from:` `subject:` `"phrase"`) | RO |
+| `email_trash` | `{query \| uids, folder, limit, in_body}` or `{undo}` | move matching mail to the trash / Deleted Items folder; undo moves it back | ASK |
 | `email_send` | `{to, subject, body, cc, bcc}` | send via SMTP | ASK |
 | `web_fetch` | `{url, max_chars}` | read a page's text | RO; `AIFORGE_ALLOW_WEB_FETCH=1` egress gate everywhere, chat included; `AIFORGE_WEB_FETCH_DISABLE=1` is the hard-off |
 | `web_crawl` | `{url}` | page → clean markdown, saved to `work/web/<slug>/` dossier | RO; same egress gate |

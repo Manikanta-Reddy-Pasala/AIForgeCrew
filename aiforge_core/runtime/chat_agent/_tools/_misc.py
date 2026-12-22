@@ -297,6 +297,11 @@ def _t_email_read(args: dict, cwd: str) -> dict:
     return email_tool.email_read(args, cwd)
 
 
+def _t_email_trash(args: dict, cwd: str) -> dict:
+    from aiforge_core.runtime.tools import email_search
+    return email_search.email_trash(args, cwd)
+
+
 def _t_serve(args: dict, cwd: str) -> dict:
     from aiforge_core.runtime.tools import serve
     return serve.serve(args, cwd)

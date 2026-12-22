@@ -117,6 +117,8 @@ _DEFAULT_ASK = {"confluence_create", "confluence_update",
                 "gitlab_mr_create", "gitlab_mr_comment", "github_pr",
                 # Sends an email out to real recipients — approval-gated.
                 "email_send",
+                # Moves the user's mail to the trash folder.
+                "email_trash",
                 # Widens what the sandbox can see of the host on its next start.
                 "mount_folder",
                 # Arbitrary-code execution in a live kernel — approval-gated

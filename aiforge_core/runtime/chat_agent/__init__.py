@@ -132,6 +132,7 @@ from ._tools import (
     _t_jira_comment,
     _t_email_send,
     _t_email_read,
+    _t_email_trash,
     _t_gitlab_search,
     _t_gitlab_read,
     _t_gitlab_create,

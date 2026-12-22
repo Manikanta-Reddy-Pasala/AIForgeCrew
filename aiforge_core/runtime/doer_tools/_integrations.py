@@ -229,7 +229,7 @@ def email_send(to: str = "", subject: str = "", body: str = "",
 def email_read(folder: str = "INBOX", limit: int = 10, query: str = "",
                unseen_only: bool = False) -> dict:
     """Read recent/matching inbox emails via the configured IMAP server.
-    ``query`` matches subject+from; ``unseen_only`` limits to unread."""
+    ``query`` matches subject, sender and text; ``unseen_only`` limits to unread."""
     from aiforge_core.runtime.tools import email_tool as _e
     return _e.email_read({"folder": folder, "limit": limit, "query": query,
                           "unseen_only": unseen_only}, str(root()))

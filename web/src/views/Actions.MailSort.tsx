@@ -209,7 +209,7 @@ export function MailSortModal({ open, view, onView, onClose, onMoved }: Props) {
               <div key={r.run_id} className="act-ms-run">
                 <div className="row tight">
                   <b>{r.count} email{r.count === 1 ? '' : 's'}</b>
-                  <span className="xs muted">{movedText(r.moved)}</span>
+                  <span className="xs muted">{movedText(r.moved) || `Trash ${r.count ?? ''}`}</span>
                   <span className="act-spacer" />
                   <span className="xs muted">{r.reason === 'auto' ? 'automatic' : 'by you'} · {ago(r.at)}</span>
                   {r.undone ? <span className="chip act-chip">undone</span>

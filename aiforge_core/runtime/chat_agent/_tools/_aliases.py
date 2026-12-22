@@ -32,6 +32,10 @@ _ALIASES: dict = {
     "execute_command": ("run_command", {"command": "cmd"}),
     "ls": ("list_dir", _PATH),
     "list_files": ("list_dir", _PATH),
+    "email_search": ("email_read", {"search": "query", "keyword": "query"}),
+    "search_email": ("email_read", {"search": "query", "keyword": "query"}),
+    "email_delete": ("email_trash", {"keyword": "query"}),
+    "email_move_to_trash": ("email_trash", {"keyword": "query"}),
 }
 
 

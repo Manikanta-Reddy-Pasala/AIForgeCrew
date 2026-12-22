@@ -410,9 +410,7 @@ def _imap_connect(c: dict):
 
 
 _READ_LIMIT_MAX = 50
-# A query that matches nothing would otherwise download the whole mailbox, one
-# message at a time, inside a chat turn.
-_SCAN_MAX = 500
+_FETCH_BYTES = 128 * 1024
 
 
 def _read_limit(args: dict) -> int:
@@ -431,10 +429,11 @@ def _message_row(num, m) -> dict:
             "snippet": _body_snippet(m)}
 
 
-def _fetch_message(srv, num):
-    """The parsed message, or None when it cannot be read."""
+def _fetch_message(srv, uid):
+    """The parsed message, or None when it cannot be read. Only its first part
+    is downloaded: enough for the snippet, not the attachments."""
     try:
-        _typ, msg_data = srv.fetch(num, "(BODY.PEEK[])")
+        _typ, msg_data = srv.uid("FETCH", str(uid), f"(UID BODY.PEEK[]<0.{_FETCH_BYTES}>)")
     except Exception:  # noqa: BLE001 — skip an unreadable message
         return None
     raw = _first_bytes(msg_data)
@@ -442,33 +441,23 @@ def _fetch_message(srv, num):
 
 
 def _collect_messages(srv, folder: str, *, unseen: bool, query: str,
-                      limit: int) -> list[dict]:
-    """Newest-first messages matching ``query`` (subject + from)."""
-    if "\r" in folder or "\n" in folder:
-        raise ValueError("folder name contains a line break")
+                      limit: int) -> dict:
+    """Newest-first messages matching ``query``, searched by the server."""
+    from . import email_search as _search
     # Read-only + BODY.PEEK: reading must not mark the mailbox as read.
-    srv.select(folder, readonly=True)
-    _typ, data = srv.search(None, *(["UNSEEN"] if unseen else ["ALL"]))
-    ids = list(reversed(data[0].split() if data and data[0] else []))[:_SCAN_MAX]
-    out: list[dict] = []
-    for num in ids:
-        if len(out) >= limit:
-            break
-        m = _fetch_message(srv, num)
-        if m is None:
-            continue
-        row = _message_row(num, m)
-        haystack = row["subject"].lower() + " " + row["from"].lower()
-        if query and query not in haystack:
-            continue
-        out.append(row)
-    return out
+    opened = _search.open_folder(srv, folder)
+    uids = _search.search_uids(srv, query, unseen=unseen)
+    rows = ((u, _fetch_message(srv, u)) for u in uids[:limit])
+    return {"folder": opened, "matched": len(uids),
+            "messages": [_message_row(u, m) for u, m in rows if m is not None]}
 
 
 def email_read(args: dict, _cwd: str | None = None) -> dict:
     """Fetch recent/matching emails via IMAP. ``args``: optional ``folder``
-    (default INBOX), ``limit`` (default 10), ``query``/``search`` (substring
-    matched against subject+from), ``unseen_only`` (bool). Newest first."""
+    (default INBOX), ``limit`` (default 10), ``query``/``search`` (every word
+    must be in the subject, sender or text; "a phrase", from:, subject:, to:,
+    body: work too), ``unseen_only`` (bool). Newest first; ``matched`` = how
+    many there are in all."""
     if _disabled():
         return {"ok": False, "error": _EMAIL_DISABLED_AIFORGE_EMAIL}
     c = _imap_conf()
@@ -480,15 +469,15 @@ def email_read(args: dict, _cwd: str | None = None) -> dict:
         try:
             if c["user"]:
                 srv.login(c["user"], c["password"])
-            messages = _collect_messages(
+            found = _collect_messages(
                 srv, str(args.get("folder") or "INBOX"),
                 unseen=_truthy(args.get("unseen_only")),
                 query=str(args.get("query") or args.get("search") or "")
-                .strip().lower(),
+                .strip(),
                 limit=_read_limit(args))
             with contextlib.suppress(Exception):
                 srv.close()
-            return {"ok": True, "messages": messages}
+            return {"ok": True, **found}
         finally:
             with contextlib.suppress(Exception):
                 srv.logout()

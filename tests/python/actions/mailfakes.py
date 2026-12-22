@@ -150,6 +150,14 @@ class FakeMailServer:
                 hits = [u for u, m in sorted(msgs.items())
                         if re.search(rb"^Message-ID: " + re.escape(want) + rb"\r$",
                                      m["raw"], re.M | re.I)]
+            elif a[0] in ("SUBJECT", "FROM", "TEXT"):
+                want = _unq(a[1]).lower().encode()
+                hits = []
+                for u, m in sorted(msgs.items()):
+                    f = re.search(rb"^" + a[0].encode() + rb": (.*?)\r$", m["raw"], re.M | re.I)
+                    if want in (m["raw"].lower() if a[0] == "TEXT" else
+                                f.group(1).lower() if f else b""):
+                        hits.append(u)
             else:
                 raise AssertionError(a)
             return "OK", [" ".join(map(str, hits)).encode()]

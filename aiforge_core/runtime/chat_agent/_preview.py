@@ -310,6 +310,28 @@ def _preview_email_send(args: dict, cwd: str) -> str:
     return md
 
 
+def _preview_email_trash(args: dict, cwd: str) -> str:
+    if args.get("undo"):
+        return f"### Move emails back from the trash\n\n**Run:** `{args['undo']}`\n"
+    from aiforge_core.runtime.tools import email_search
+    r = email_search.trash_preview(args)
+    n = r["would_move"]
+    md = (f"### Move {n} email{'' if n == 1 else 's'} to the trash\n\n"
+          f"**From:** {r['folder']} → **{r['to_folder'] or '(no trash folder found)'}**\n")
+    if args.get("query"):
+        md += f"\n**Matching:** {args['query']}" + (" (also in the text)" if args.get("in_body") else
+                                                    " (subject or sender)") + "\n"
+    if r["matched"] > n:
+        md += f"\n_{r['matched']} match; only the newest {n} are moved._\n"
+    rows = "\n".join(f"{m['date'][:16]}  {m['from'][:40]}  {m['subject'][:90]}"
+                     for m in r["messages"][:30])
+    if rows:
+        md += "\n" + _fence(rows, "text")
+    if n > 30:
+        md += f"\n… and {n - 30} more\n"
+    return md
+
+
 def _preview_gitlab_mr(args: dict, cwd: str) -> str:
     src = args.get("source_branch") or args.get("source") or "?"
     md = (f"### Open a merge request in `{args.get('project', '?')}`\n\n"
@@ -438,6 +460,7 @@ _PREVIEWS = {
     "jira_link_issues": _preview_jira_link_issues,
     "jira_log_work": _preview_jira_log_work,
     "email_send": _preview_email_send,
+    "email_trash": _preview_email_trash,
     "gitlab_mr_create": _preview_gitlab_mr,
     "gitlab_mr_comment": _preview_gitlab_mr_comment,
     "github_pr": _preview_github_pr,

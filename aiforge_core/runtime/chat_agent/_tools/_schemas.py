@@ -529,9 +529,14 @@ CATALOG: dict = {
     "email_send": ("Send an email via SMTP.",
                    {"to": "s", "subject": "s", "body": "s", "cc": "s",
                     "bcc": "s", "html": "b"}, ("to", "subject", "body")),
-    "email_read": ("Read recent inbox emails via IMAP.",
+    "email_read": ("Read or search emails via IMAP (subject, sender and text).",
                    {"query": "s", "limit": "i", "folder": "s",
                     "unseen_only": "b"}, ()),
+    "email_trash": ("Move emails to the trash / Deleted Items folder, by keyword "
+                    "(query: subject + sender; in_body also the text) or by uids "
+                    "from email_read. undo = the id a call returned.",
+                    {"query": "s", "uids": "arr", "folder": "s", "limit": "i",
+                     "in_body": "b", "undo": "s"}, ()),
     # ── web ──────────────────────────────────────────────────────────────
     "web_fetch": ("Read a page's text.", {"url": "s", "max_chars": "i"},
                   ("url",)),

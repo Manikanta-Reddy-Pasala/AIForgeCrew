@@ -18,6 +18,8 @@ from aiforge_core.runtime.chat_agent._tools._aliases import resolve
     ("read_file", {"path": "a.py", "file_path": "b.py"},          # the tool's own name wins
      ("file_read", {"path": "a.py"})),
     ("file_read", {"file_path": "a.py"}, ("file_read", {"file_path": "a.py"})),   # a real tool
+    ("email_search", {"query": "x"}, ("email_read", {"query": "x"})),
+    ("email_delete", {"keyword": "x"}, ("email_trash", {"query": "x"})),
     ("frobnicate", {"x": 1}, ("frobnicate", {"x": 1})),                          # still unknown
 ])
 def test_an_other_agents_tool_name_runs_the_tool_it_means(name, args, want):

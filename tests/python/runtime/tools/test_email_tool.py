@@ -106,14 +106,21 @@ class _FakeIMAP:
         self.readonly = readonly
         return ("OK", [b"3"])
 
-    def search(self, charset, *criteria):
-        self.search_args = criteria
-        return ("OK", [b"1 2 3"])
-
-    def fetch(self, num, spec):
-        self.fetch_spec = spec
-        key = num if isinstance(num, bytes) else str(num).encode()
-        return ("OK", [(b"%s (RFC822)" % key, self._store[key]), b")"])
+    def uid(self, cmd, *args):
+        if cmd == "SEARCH":
+            self.search_args = (self.search_args or ()) + args
+            if args in (("ALL",), ("UNSEEN",)):
+                return ("OK", [b"1 2 3"])
+            key, want = args[0], args[1].strip('"').lower().encode()
+            hits = []
+            for n, raw in self._store.items():
+                head = dict(x.split(b": ", 1) for x in raw.lower().split(b"\r\n\r\n")[0].split(b"\r\n"))
+                if want in (raw.lower() if key == "TEXT" else head[key.lower().encode()]):
+                    hits.append(n)
+            return ("OK", [b" ".join(hits)])
+        self.fetch_spec = args[1]
+        key = args[0].encode()
+        return ("OK", [(b"%s (UID %s BODY[]<0>" % (key, key), self._store[key]), b")"])
 
     def close(self):
         pass
@@ -201,6 +208,15 @@ def test_read_query_filters_subject(imap_cfg, monkeypatch):
     assert out["messages"][0]["subject"] == "Lunch?"
 
 
+def test_read_query_finds_words_in_the_body(imap_cfg, monkeypatch):
+    monkeypatch.setattr("imaplib.IMAP4_SSL", _FakeIMAP)
+    out = et.email_read({"query": "deploy attached"})
+    assert [m["subject"] for m in out["messages"]] == ["Deploy runbook"]
+    assert out["matched"] == 1
+    assert et.email_read({"query": "from:bob"})["messages"][0]["subject"] == "Lunch?"
+    assert et.email_read({"query": "subject:grab"})["messages"] == []
+
+
 def test_read_unseen_only_uses_imap_criteria(imap_cfg, monkeypatch):
     monkeypatch.setattr("imaplib.IMAP4_SSL", _FakeIMAP)
     et.email_read({"unseen_only": True})
@@ -229,6 +245,7 @@ def test_wired_into_chat_agent_tools():
     from aiforge_core.runtime import chat_agent
     assert "email_send" in chat_agent.TOOLS
     assert "email_read" in chat_agent.TOOLS
+    assert "email_trash" in chat_agent.TOOLS
 
 
 def test_wired_into_doer_function_tools():
@@ -245,6 +262,7 @@ def test_send_defaults_to_ask_policy(monkeypatch):
     monkeypatch.delenv("AIFORGE_TOOL_POLICY", raising=False)
     monkeypatch.delenv("AIFORGE_CHAT_TOOL_POLICY", raising=False)
     assert tool_policy.decide("email_send", {})["policy"] == tool_policy.ASK
+    assert tool_policy.decide("email_trash", {})["policy"] == tool_policy.ASK
     assert tool_policy.decide("email_read", {})["policy"] == tool_policy.ALLOW
 
 
