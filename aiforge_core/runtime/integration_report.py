@@ -430,7 +430,7 @@ def _run_build_step(cwd: str, project, manual: str,
     False) only when the build toolchain is absent (can't auto-build)."""
     build = project(action="build", cwd=cwd) or {}
     berr = str(build.get("error") or "")
-    if not build.get("ok") and _absent(berr):
+    if not build.get("ok") and (build.get("toolchain_missing") or _absent(berr)):
         out += ["⚠ Build toolchain isn't installed on this host — can't auto-build.",
                 "", manual]
         return False, {"ok": None, "md": "\n".join(out)}
@@ -450,7 +450,7 @@ def _run_test_step(cwd: str, stacks, has_tests, project, manual: str,
         return build_ok, None
     test = project(action="test", cwd=cwd) or {}
     terr = str(test.get("error") or test.get("output") or "")
-    if not test.get("ok") and _absent(terr):
+    if not test.get("ok") and (test.get("toolchain_missing") or _absent(terr)):
         out += ["", "⚠ Test toolchain isn't installed on this host.", "", manual]
         return build_ok, {"ok": None, "md": "\n".join(out)}
     ok = bool(test.get("ok"))

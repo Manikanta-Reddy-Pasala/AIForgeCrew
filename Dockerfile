@@ -74,7 +74,7 @@ RUN if [ "$HOST_ACCESS" = 1 ]; then \
       && apt-get install -y --no-install-recommends docker.io docker-buildx docker-compose-v2 \
       && rm -rf /var/lib/apt/lists/* \
       && for c in docker on-host; do \
-           printf '#!/bin/sh\nexec /usr/bin/python3 -I /opt/aiforge-src/aiforge_core/runtime/host_access.py %s "$@"\n' "$c" \
+           printf '#!/bin/sh\nexec /usr/bin/python3.12 -I /opt/aiforge-src/aiforge_core/runtime/host_access.py %s "$@"\n' "$c" \
              > "/usr/local/bin/$c" && chmod 0755 "/usr/local/bin/$c" || exit 1; \
          done \
       && echo 'Defaults env_keep += "AIFORGE_HOST_APPROVED AIFORGE_HOST_BRIDGE_PORT"' >> /etc/sudoers.d/aiforge; \

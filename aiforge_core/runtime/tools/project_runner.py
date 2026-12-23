@@ -29,6 +29,10 @@ _PACKAGE_JSON = 'package.json'
 
 _CAP = 8000
 
+#: Starts ``project()``'s error when nothing failed except getting the tools:
+#: the project was never built or tested, so there is no verdict on its code.
+TOOLCHAIN_MISSING = "toolchain not installed:"
+
 
 def _has(cwd: str, *names: str) -> bool:
     return any(os.path.exists(os.path.join(cwd, n)) for n in names)
@@ -238,6 +242,14 @@ _STATIC_PLANS: dict[str, tuple[list[str], dict]] = {
 }
 
 
+def _cxx_tools() -> list[str]:
+    """The C++ compiler a CMake build needs: none to add when any is there."""
+    import shutil
+    if any(shutil.which(c) for c in ("c++", "g++", "clang++")):
+        return []
+    return ["g++"]
+
+
 def _stack_plan(stack: str, cwd: str) -> "tuple[list[str], dict] | None":
     """(tools, {action: commands}) for one stack, or None when unknown."""
     if stack == "maven":
@@ -250,6 +262,9 @@ def _stack_plan(stack: str, cwd: str) -> "tuple[list[str], dict] | None":
         return _plan_python(cwd)
     if stack in ("c", "cpp"):
         return _plan_cpp(stack)
+    if stack == "cmake":
+        tools, cmds = _STATIC_PLANS["cmake"]
+        return tools + _cxx_tools(), cmds
     return _STATIC_PLANS.get(stack)
 
 
@@ -311,6 +326,16 @@ def _kill(proc) -> None:
                             pid=getattr(proc, "pid", None), pause_s=0.0)
 
 
+def _missing_tools(provision: dict) -> str:
+    """``cmake (why), g++ (why)`` from an ``ensure_runtime`` report."""
+    rows = []
+    for tool, r in (provision.get("results") or {}).items():
+        if not r.get("present"):
+            why = str(r.get("error") or "").strip().splitlines()
+            rows.append(f"{tool} ({why[-1][:160]})" if why else tool)
+    return ", ".join(rows) or str(provision.get("error") or "unknown")[:160]
+
+
 def project(action: str = "detect", cwd: str = ".", timeout: int = 1800) -> dict:
     """Detect, install, build, test, or run the project in ``cwd``.
 
@@ -333,6 +358,8 @@ def project(action: str = "detect", cwd: str = ".", timeout: int = 1800) -> dict
                 "stacks": []}
     from aiforge_core.runtime.tools.ensure_runtime import ensure_runtime
     results: list[dict] = []
+    missing: list[str] = []
+    ran_red = False
     overall = True
     for stack in stacks:
         tools, cmds = _plan(stack, action, cwd)
@@ -342,6 +369,7 @@ def project(action: str = "detect", cwd: str = ".", timeout: int = 1800) -> dict
         if not prov.get("ok"):
             results.append({"stack": stack, "ok": False,
                             "error": "toolchain install failed", "provision": prov})
+            missing.append(_missing_tools(prov))
             overall = False
             continue
         for cmd in cmds:
@@ -358,5 +386,10 @@ def project(action: str = "detect", cwd: str = ".", timeout: int = 1800) -> dict
                         "error": r.get("error") or "stopped by user"}
             if not r.get("ok"):
                 overall = False
+                ran_red = True
                 break
-    return {"ok": overall, "action": action, "stacks": stacks, "results": results}
+    out = {"ok": overall, "action": action, "stacks": stacks, "results": results}
+    if missing and not ran_red:
+        out["toolchain_missing"] = True
+        out["error"] = f"{TOOLCHAIN_MISSING} {', '.join(missing)}"
+    return out

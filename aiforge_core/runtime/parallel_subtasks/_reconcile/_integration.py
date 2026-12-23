@@ -209,8 +209,8 @@ def _reconcile_integration(cwd: str, result: dict, should_cancel=None,
     ok, output = _project_test_output(cwd)
     gaps = (spec_gaps or "").strip()
     missing = bool(gaps) and "everything is covered" not in gaps.lower()
-    if ok and missing:
-        # The suite is green. One patch pass for the spec items the auditor
+    if ok is not False and missing:
+        # The suite is green (or cannot run here). One patch pass for the spec items the auditor
         # named, not the full repair loop.
         try:
             from ._rewrite import _rewrite_fix
@@ -226,6 +226,16 @@ def _reconcile_integration(cwd: str, result: dict, should_cancel=None,
         result["rep"] = build_and_test_report(cwd)
         result["ok"] = ok            # authoritative (matches the test runner)
         result["output"] = output    # the verdict needs the runner's count
+        return
+
+    if ok is None:
+        # No tools, no test run: patching code cannot fix that.
+        yield {"type": "thought", "role": "reconciler",
+               "text": f"⚠ the project's checks could not run here ({output[:300]}) — "
+                       "nothing to repair from; the result is not tested."}
+        result["rep"] = build_and_test_report(cwd)
+        result["ok"] = None
+        result["output"] = output
         return
 
     if _is_preexisting_failure(cwd, output):

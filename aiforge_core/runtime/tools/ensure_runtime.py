@@ -46,7 +46,7 @@ _BREW = {
     "node": "node", "npm": "node", "npx": "node", "yarn": "yarn",
     "python": "python", "python3": "python", "pip": "python", "pip3": "python",
     "go": "go", "dotnet": "dotnet", "rustc": "rust", "cargo": "rust",
-    "git": "git", "make": "make", "gcc": "gcc", "curl": "curl",
+    "git": "git", "make": "make", "gcc": "gcc", "g++": "gcc", "curl": "curl",
     "ruby": "ruby", "php": "php", "unzip": "unzip",
 }
 _VERSION_FLAG = {  # most tools take --version; a few differ
@@ -86,6 +86,17 @@ def _sudo_install_allowed() -> bool:
         return True
     return os.environ.get("AIFORGE_ALLOW_SUDO_INSTALL", "").strip().lower() in (
         "1", "true", "yes", "on")
+
+
+def _no_new_privs() -> bool:
+    """The kernel's no-new-privileges flag is on for this process: sudo cannot
+    become root, whatever sudoers says (Linux only)."""
+    try:
+        with open("/proc/self/status", encoding="utf-8") as fh:
+            return any(ln.split()[1:] == ["1"] for ln in fh
+                       if ln.startswith("NoNewPrivs:"))
+    except OSError:
+        return False
 
 
 def _install_cmds(mgr: str, pkg: str) -> list[list[str]]:
@@ -131,6 +142,9 @@ def _run_install(mgr: str, pkg: str) -> str | None:
         if cmd[:1] == ["sudo"] and not _sudo_install_allowed():
             return ("privileged install blocked — set "
                     "AIFORGE_ALLOW_SUDO_INSTALL=1 to allow sudo installs")
+        if cmd[:1] == ["sudo"] and _no_new_privs():
+            return ("sudo cannot work here: this container or service was "
+                    "started with no-new-privileges")
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
             if p.returncode != 0:

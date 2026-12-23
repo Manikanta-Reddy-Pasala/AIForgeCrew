@@ -23,6 +23,13 @@ APP="$STATE/app"
 REPOS="${AIFORGE_REPO_ROOT:-$CFG/repos}"   # --repos DIR, else ~/.aiforge/repos
 mkdir -p "$CFG" "$CFG/repos" "$APP"
 
+# A site compose file or `docker run` flag can still set no-new-privileges:
+# sudo then refuses to run, and the agent cannot install anything.
+if [[ "$APP_UID" != 0 ]] && grep -q '^NoNewPrivs:[[:space:]]*1' /proc/self/status 2>/dev/null; then
+  echo "!! this container runs with no-new-privileges: sudo cannot work in the box, so" \
+       "the agent cannot install tools. Set security_opt: [\"no-new-privileges:false\"]." >&2
+fi
+
 # The internal CA, into the OS trust store: apt, curl, git, pip (truststore),
 # uv (UV_SYSTEM_CERTS) and node (NODE_USE_SYSTEM_CA) then all trust it — for
 # the agent's own installs too, not only run.sh's.

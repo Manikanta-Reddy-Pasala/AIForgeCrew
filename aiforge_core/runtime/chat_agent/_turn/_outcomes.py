@@ -361,6 +361,8 @@ def _verify_fix(st, step, cwd, plan_mode, builder):
                    "text": f"⚠ tests still failing ({_fails}) after "
                            f"{st.verify_rounds} fix rounds — stopping with the honest state."}
             step["text"] = still_failing_note(_fails, _vout) + (step.get("text") or "")
+        elif _vok is None:
+            step["text"] = not_checked_note(_vout) + (step.get("text") or "")
         return None
     yield {"type": "thought", "role": "system",
            "text": "⧗ running the project's checks before finishing…"}
@@ -368,6 +370,8 @@ def _verify_fix(st, step, cwd, plan_mode, builder):
     _gaming.note_test_result(st, _vok)
     if _vok is not None:
         st.last_full_green = _vok         # a whole-tree verdict
+    if _vok is None:
+        step["text"] = not_checked_note(_vout) + (step.get("text") or "")
     if _vok is not False:
         return None
     try:
@@ -976,6 +980,20 @@ def _own_green(st) -> "str | None":
         out = None
     st.own_green_at = (here, out)
     return out
+
+
+def not_checked_note(output: str) -> str:
+    """The line put in front of an answer when the harness could not run the
+    project's checks because its tools could not be installed; empty otherwise.
+    A C++ repo on a box with no compiler got "checks still FAIL (toolchain
+    install failed)" and fix rounds, with no file of it ever compiled."""
+    from aiforge_core.runtime.tools.project_runner import TOOLCHAIN_MISSING
+    first = (str(output or "").strip().splitlines() or [""])[0]
+    if not first.startswith(TOOLCHAIN_MISSING):
+        return ""
+    return (f"⚠ AIForge could not run the project's checks here: {first[:400]}. "
+            "They did not fail, they did not run; any test result below is from "
+            "the agent's own runs.\n\n")
 
 
 def still_failing_note(fails, output: str) -> str:

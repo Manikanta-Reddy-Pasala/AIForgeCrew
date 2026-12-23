@@ -112,7 +112,9 @@ def _static_check_gate(cwd: str, ok: bool, out: str) -> tuple[bool, str]:
     return ok, out
 
 
-def _run_project_tests(cwd: str) -> tuple[bool, str]:
+def _run_project_tests(cwd: str) -> "tuple[bool | None, str]":
+    """``(ok, output)``; ok is None when the tools to build or test the project
+    could not be installed here: nothing ran, so nothing failed either."""
     from aiforge_core.runtime.tools.project_runner import _has_tests, detect, project
     stacks = (detect(cwd) or {}).get("stacks") or []
     if not stacks:
@@ -120,6 +122,8 @@ def _run_project_tests(cwd: str) -> tuple[bool, str]:
     _prewarm_deps(cwd, stacks)
     res = project(action=("test" if _has_tests(cwd, stacks) else "build"),
                   cwd=cwd) or {}
+    if res.get("toolchain_missing"):
+        return None, str(res.get("error") or "")
     out = _collect_run_output(res)
     # A compiled-language build (maven/gradle) can fail with the error under
     # stdout/stderr, not `output`/`error` — if we lost it, re-run the raw command
@@ -130,10 +134,11 @@ def _run_project_tests(cwd: str) -> tuple[bool, str]:
     return _static_check_gate(cwd, bool(res.get("ok")), out)
 
 
-def _project_test_output(cwd: str, python: "str | None" = None) -> tuple[bool, str]:
+def _project_test_output(cwd: str, python: "str | None" = None) -> "tuple[bool | None, str]":
     """Run the project's tests and return ``(ok, raw_output)`` — the RAW build/
     test output (not the formatted report), so the reconciler sees exact errors.
-    ``ok`` True when there's no project / no tests (nothing to reconcile)."""
+    ``ok`` True when there's no project / no tests (nothing to reconcile), None
+    when the project's tools are missing here (no verdict)."""
     try:
         from aiforge_core.runtime.integration_report import run_bare_python_tests
         # PREFER the managed-venv pytest for any Python tree with tests: it

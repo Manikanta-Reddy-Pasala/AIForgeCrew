@@ -52,6 +52,10 @@ services:
     image: aiforge-sandbox:local
     container_name: aiforge
     restart: unless-stopped
+    # The agent installs what a task needs with sudo. A docker daemon whose
+    # default is no-new-privileges (daemon.json) turns sudo off in every
+    # container that does not say otherwise.
+    security_opt: ["no-new-privileges:false"]
     networks: [box]
     # "This machine" inside the box is the box's loopback, where a forwarder
     # passes the model port to the model relay (docker/box-loopback-relay.py):
