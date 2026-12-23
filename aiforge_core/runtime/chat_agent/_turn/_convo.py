@@ -143,7 +143,22 @@ def _sandbox_directive(readonly_mode: bool) -> str:
             "missing. Packages come from the configured internal registries. "
             f"Projects live in {repos}; the user's own files outside the "
             "mounted folders are not reachable. Pushing, opening PRs and "
-            "deleting data still need the user's OK.")
+            "deleting data still need the user's OK." + _host_directive())
+
+
+def _host_directive() -> str:
+    """What `./run.sh --host-access` adds to the sandbox rules, or ""."""
+    from aiforge_core.runtime import host_access
+    if not host_access.enabled():
+        return ""
+    return ("\n\nHOST ACCESS is on. `docker` here drives the HOST's docker (its "
+            "containers, not this box's), and `on-host '<command>'` runs a shell "
+            "command on the host itself. Use them only when the task is about the "
+            "host. Reads run at once; a change (stop, restart, rm, up, build, "
+            "install, a file write) waits for the user's Approve, so send it as its "
+            "own command, never inside a script. Folders you mount with `docker run "
+            "-v` or compose are HOST paths. This box is the container `aiforge`: "
+            "never stop, restart or remove it or the `aiforge-*` containers.")
 
 
 #: A request this long is treated as big even when it is one sentence-block.

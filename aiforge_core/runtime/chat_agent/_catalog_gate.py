@@ -150,6 +150,19 @@ def _drop_lines(system_prompt: str, have: set[str], web_on: bool) -> str:
     return "\n".join(ln for ln in system_prompt.splitlines() if _keep(ln))
 
 
+_HOST_LINE = "- host_command "
+
+
+def _drop_host(text: str) -> str:
+    """host_command exists only while the user started the box with
+    ``./run.sh --host-access``; no setting shows it otherwise."""
+    from aiforge_core.runtime import host_access
+    if host_access.enabled() or _HOST_LINE not in text:
+        return text
+    return "".join(ln for ln in text.splitlines(keepends=True)
+                   if not ln.lstrip().startswith(_HOST_LINE))
+
+
 def gate_catalog(system_prompt: str,
                  available: set[str] | None = None) -> tuple[str, list[str]]:
     """Drop catalog lines for integrations that are not configured, and the
@@ -161,6 +174,7 @@ def gate_catalog(system_prompt: str,
     ``AIFORGE_CHAT_GATE_TOOLS=0`` — the prompt then keeps every line, exactly
     as before.
     """
+    system_prompt = _drop_host(system_prompt)
     if os.environ.get("AIFORGE_CHAT_GATE_TOOLS", "1") in ("0", "false", "no"):
         # This switch turns off the INTEGRATION gate. It must not also
         # re-advertise web tools on a locked-down box — the two are unrelated
@@ -198,7 +212,7 @@ def gate_schemas(schemas: list[dict], available: set[str] | None = None) -> list
         have = {fam for _, fam in _PREFIX_FAMILY}
     else:
         have = configured_integrations() if available is None else set(available)
-    shown = "\n".join("- " + s["function"]["name"] + " " for s in schemas)
+    shown = _drop_host("\n".join("- " + s["function"]["name"] + " " for s in schemas))
     kept = set(_drop_lines(shown, have, _web_fetch_on()).splitlines())
     return [s for s in schemas if "- " + s["function"]["name"] + " " in kept]
 

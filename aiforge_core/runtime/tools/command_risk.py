@@ -24,6 +24,8 @@ from __future__ import annotations
 import os
 import re
 
+from aiforge_core.runtime import host_access
+
 from . import delete_guard
 
 # Paths that hold credentials. .netrc/.npmrc and ~/.aiforge/security hold the
@@ -173,6 +175,12 @@ def assess(cmd: str) -> dict:
     # Match the raw AND the de-obfuscated form so quote/IFS/backslash tricks
     # can't smuggle a token past the regex.
     forms = (cmd, _normalize(cmd))
+    # First: a change to the HOST keeps its own reason, which the gates ask
+    # about even with approvals off.
+    for f in forms:
+        why = host_access.command_change(f)
+        if why:
+            return {"level": DANGEROUS, "reason": why}
     sandbox = in_sandbox()
     for rx, why in _DANGEROUS_C:
         if any(rx.search(f) for f in forms) and not (sandbox and why in _BOX_LOCAL_DANGEROUS):

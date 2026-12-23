@@ -136,6 +136,12 @@ def _preview_command(args: dict, cwd: str) -> str:
     return "**Run command**\n\n" + _fence(str(args.get("cmd", "")), "bash")
 
 
+def _preview_host_command(args: dict, cwd: str) -> str:
+    where = f" (in `{args['cwd']}`)" if args.get("cwd") else ""
+    return (f"**Run on the HOST machine**{where}\n\n"
+            + _fence(str(args.get("cmd") or args.get("command") or ""), "bash"))
+
+
 def _preview_confluence_create(args: dict, cwd: str) -> str:
     return (f"### Create Confluence page (draft — unpublished)\n\n"
             f"**Space:** `{args.get('space', '?')}` · "
@@ -442,6 +448,7 @@ _PREVIEWS = {
     "file_create": _preview_file_write,
     "file_patch": _preview_file_patch,
     "run_command": _preview_command,
+    "host_command": _preview_host_command,
     "bash": _preview_command,
     "shell": _preview_command,
     "confluence_create": _preview_confluence_create,

@@ -157,6 +157,7 @@ from ._misc import (
     _t_project,
     _t_set_repo_folder,
     _t_set_repo_root,
+    _t_host_command,
     _t_mount_folder,
     _t_unmount_folder,
     _t_save_secret,

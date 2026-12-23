@@ -45,7 +45,8 @@ def live_output_env() -> dict:
     land as they are printed. A value the user set wins."""
     env = dict(os.environ)
     env.setdefault("PYTHONUNBUFFERED", "1")
-    return env
+    from aiforge_core.runtime import host_access
+    return host_access.command_env(env)
 
 
 class Spool:

@@ -177,6 +177,37 @@ the box cannot reach them (`~/.config/aiforge/approved-mounts`). A
 non-interactive run skips unapproved folders; `/`, your home folder and
 non-folders are refused.
 
+### Host access: this machine's docker and terminal
+
+Off by default. `./run.sh --host-access` turns it on for that start; the next
+start without the flag turns it off. It is a host action: nothing in the box,
+Settings or the chat can enable it. Refused together with `--isolated`.
+
+The box then has:
+
+- **`docker`** (with compose and buildx) on this machine's docker socket.
+  Folders given to `-v` or a compose file are paths on this machine.
+- **`on-host '<command>'`**, and the chat's `host_command` tool: a shell command
+  on this machine, run as the user who started `run.sh`. A small helper on the
+  host (`scripts/host-bridge.py`, `127.0.0.1` only, needs a token) runs it.
+
+Commands that only read (`docker ps`, `docker logs`, `on-host 'df -h'`) run at
+once. Anything else waits for your Approve in the chat, **even with approvals
+turned off** for that chat mode. Tickets, jobs and scripts have nobody to
+approve, so there a change is refused. Reading a credentials file also asks.
+`./run.sh --shell` is you typing, so nothing asks there.
+
+Every `on-host` command is logged in `~/.config/aiforge/host-commands.log`.
+
+> **This is not a security boundary.** The docker socket is root-equivalent on a
+> Linux host: code in the box can open it directly, start a container that reads
+> any file on the machine, or reach the internet past the allowlist. The
+> approvals prevent mistakes. Use it only where you trust the agent fully.
+
+After a reboot docker brings the box back by itself, but the terminal helper
+starts only with `./run.sh --host-access`. Port taken? Set
+`AIFORGE_HOST_BRIDGE_PORT` (default 18797).
+
 ### Credentials
 
 In `~/.aiforge/security/`, linked where every tool looks. Tokens entered in
@@ -470,6 +501,7 @@ in the real environment, which **overrides** the file. `.env` is not read.
 | `--stop` / `--logs` / `--shell` | stop, follow, or open a shell in the sandbox |
 | `--repos DIR` | mount your projects folder (default `~/.aiforge/repos`) |
 | `--mount DIR` | approve and mount another host folder; repeatable |
+| `--host-access` | let the agent use this machine's docker and terminal, for this start (see [Host access](#host-access-this-machines-docker-and-terminal)) |
 | `--skip-web` | don't rebuild the web UI |
 | `--test` | probe the configured model endpoint, then exit |
 | `--install-model2vec` | add semantic recall (static embeddings, no torch) |

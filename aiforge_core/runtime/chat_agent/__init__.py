@@ -99,6 +99,7 @@ from ._tools import (
     _t_confluence_update,
     _t_set_repo_folder,
     _t_set_repo_root,
+    _t_host_command,
     _t_mount_folder,
     _t_save_secret,
     _t_list_repos,

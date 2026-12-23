@@ -24,7 +24,7 @@ import logging
 import os
 import re
 
-from aiforge_core.runtime import chat_approve, chat_cancel
+from aiforge_core.runtime import chat_approve, chat_cancel, host_access
 from aiforge_core.runtime.tools import tool_policy
 from aiforge_core.runtime.tools.mutating import (
     EDITOR_READONLY_CMDS,
@@ -232,11 +232,28 @@ def _refuse_dangerous_unattended(verdict: dict) -> bool:
                ).strip().lower() not in ("1", "true", "yes", "on")
 
 
+async def _gate_host_change(name: str, args: dict, sid, reason: str) -> dict | None:
+    """A change to the HOST: a human approves it, whatever the approval toggle
+    or AIFORGE_UNATTENDED_DANGEROUS say; with nobody attached it is refused."""
+    if not chat_approve.has_emitter(sid):
+        log.warning("tool_gate.unattended_host_change tool=%s reason=%s", name, reason)
+        return {"ok": False, "blocked": "risk",
+                "error": f"'{name}' is refused: {reason}. This run has no human who "
+                         "could approve it; unattended runs may only read the host."}
+    refused = await _ask_human(name, args, sid, reason)
+    if refused is None:
+        host_access.set_approved(True)
+    return refused
+
+
 async def _gate(name: str, args: dict) -> dict | None:
     """The policy decision for one tool call. None = let it run."""
     verdict = tool_policy.decide(name, args)
     policy = verdict["policy"]
     sid = chat_cancel.active()
+    host_access.set_approved(False)            # one approval, one call
+    if policy != tool_policy.DENY and host_access.is_change(verdict):
+        return await _gate_host_change(name, args, sid, verdict["reason"])
     # Per-mode approval Settings toggle: approvals OFF for this run's chat mode
     # → never pause for human Approve/Reject. DENY still blocks (hard policy,
     # not a chat-mode approval).

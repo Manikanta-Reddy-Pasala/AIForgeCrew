@@ -64,6 +64,22 @@ RUN if [ -n "$APT_MIRROR" ]; then \
     && chmod 0440 /etc/sudoers.d/aiforge \
     && git config --system --add safe.directory '*'
 
+# `./run.sh --host-access` only: the docker CLI (Ubuntu's own packages) for the
+# host's docker, and `docker` / `on-host` commands that refuse a change to the
+# host no human approved (aiforge_core/runtime/host_access.py). sudo keeps the
+# approval mark. Empty otherwise.
+ARG HOST_ACCESS=""
+RUN if [ "$HOST_ACCESS" = 1 ]; then \
+      apt-get update \
+      && apt-get install -y --no-install-recommends docker.io docker-buildx docker-compose-v2 \
+      && rm -rf /var/lib/apt/lists/* \
+      && for c in docker on-host; do \
+           printf '#!/bin/sh\nexec /usr/bin/python3 -I /opt/aiforge-src/aiforge_core/runtime/host_access.py %s "$@"\n' "$c" \
+             > "/usr/local/bin/$c" && chmod 0755 "/usr/local/bin/$c" || exit 1; \
+         done \
+      && echo 'Defaults env_keep += "AIFORGE_HOST_APPROVED AIFORGE_HOST_BRIDGE_PORT"' >> /etc/sudoers.d/aiforge; \
+    fi
+
 # This checkout. The entrypoint syncs it into the state volume on every start,
 # so an image rebuild ships new code while installed deps stay put.
 # Named paths, not `COPY .`: only what run.sh needs to install and run (the

@@ -57,6 +57,9 @@ FAMILY_CUE = (
         r"\bslides?\b", re.I)),
     ("notebook", re.compile(
         r"\.ipynb\b|\bnotebooks?\b|\bjupyter\b|\bipynb\b|\bnotebook_\w+", re.I)),
+    ("host", re.compile(
+        r"\b(?:on|from|in) (?:the |my |this )?host\b|\bhost(?:'s)? "
+        r"(?:machine|terminal|shell|docker|command)\b|\bmy (?:machine|laptop|mac)\b", re.I)),
     ("codegraph", re.compile(
         r"\bcodegraph\b|\bcallers\b|\bcallees\b|\bcall graph\b|\bwho calls\b|"
         r"\bblast radius\b|\bcode_search\b|\bsemantic search\b|"
@@ -68,6 +71,7 @@ FAMILY_TOOLS = {
     "schedule": ("schedule_task",),
     "services": ("serve", "stop_service", "list_services"),
     "logs": ("show_logs",),
+    "host": ("host_command",),
     "ui": ("ui_check", "ui_ask"),
     "codegraph": (
         "codegraph_query", "codegraph_callers", "codegraph_callees",
@@ -98,6 +102,7 @@ FAMILY_BLURB = {
     "schedule": "run something later or on a timer",
     "services": "start, list and stop a background app",
     "logs": "show a command's or a file's live log to the user",
+    "host": "run a command on the host machine, outside the sandbox",
     "ui": "screenshot a running page and check it",
     "codegraph": "symbol callers, callees, impact, and semantic code search",
     "pptx": "read, create and edit PowerPoint (.pptx) decks",

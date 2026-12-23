@@ -332,6 +332,10 @@ CATALOG: dict = {
     "set_repo_root": ("Persist the global base folder for all repos.",
                       {"path": "s"}, ("path",)),
     "list_repos": ("Show configured repo folders.", {}, ()),
+    "host_command": ("Run a shell command on the HOST machine, outside the sandbox. "
+                     "Reads run at once; a change waits for the user's Approve.",
+                     {"cmd": "s", "cwd": "s", "description": "s", "timeout": "i",
+                      "background": "b"}, ("cmd",)),
     "mount_folder": ("Docker sandbox: ask for a HOST folder to be mounted (same "
                      "path); the user approves it on the host with `aiforge mount add` "
                      "(or ./run.sh) — tell them.",

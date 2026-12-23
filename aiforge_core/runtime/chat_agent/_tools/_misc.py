@@ -382,6 +382,25 @@ def _t_unmount_folder(args: dict, _cwd: str) -> dict:
                      "Tell the user it is removed from the mount list.")}
 
 
+def _t_host_command(args: dict, cwd: str) -> dict:
+    """Run a command on the HOST (``./run.sh --host-access``): run_command of
+    ``on-host``, so output, jobs, Stop and the approval work the same."""
+    import shlex
+
+    from aiforge_core.runtime import host_access
+
+    from .._shell import _t_run_command
+    cmd = str(args.get("cmd") or args.get("command") or "").strip()
+    if not cmd:
+        return {"ok": False, "error": "cmd is required"}
+    if not host_access.enabled():
+        return {"ok": False, "error": "host access is off. Only the user can turn it on, "
+                                      "on the host: ./run.sh --host-access"}
+    where = str(args.get("cwd") or "").strip()
+    line = "on-host " + (f"--cwd {shlex.quote(where)} " if where else "") + shlex.quote(cmd)
+    return _t_run_command({**args, "cmd": line}, cwd)
+
+
 _SECRET_NAME_RE = re.compile(r"^[\w.-]{1,64}$", re.ASCII)
 
 

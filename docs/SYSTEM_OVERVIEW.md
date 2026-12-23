@@ -271,6 +271,11 @@ prompt on the next `./run.sh`. Approvals are kept where the box cannot reach
 them (`~/.config/aiforge/approved-mounts`); home itself and `/` are refused
 (`runtime/sandbox_mounts.py`, `run.sh`).
 
+`./run.sh --host-access` widens this for one start: the host's docker socket and
+a host terminal (`runtime/host_access.py`, `scripts/host-bridge.py`). Changes to
+the host always ask, and are refused unattended; it is not a boundary (see
+ADVANCED.md, "Host access").
+
 ### `--isolated`
 
 The box goes on an **internal** docker network with no route out

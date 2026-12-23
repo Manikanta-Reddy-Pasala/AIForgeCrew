@@ -58,6 +58,14 @@ for pair in netrc:.netrc npmrc:.npmrc gitconfig:.gitconfig ssh:.ssh; do
   if [[ -e "$src" && ! -e "$dst" ]]; then ln -s "$src" "$dst"; fi
 done
 
+# Host access (./run.sh --host-access): the host's docker socket belongs to a
+# group of the host's; your user in the box joins that group id.
+if [[ "${AIFORGE_HOST_ACCESS:-0}" == 1 && -S /var/run/docker.sock && "$APP_UID" != 0 ]]; then
+  _gid="$(stat -c %g /var/run/docker.sock)"
+  getent group "$_gid" >/dev/null || groupadd -g "$_gid" hostdocker
+  usermod -aG "$(getent group "$_gid" | cut -d: -f1)" "${AIFORGE_APP_USER:-aiforge}"
+fi
+
 # This checkout → the state volume. Installed deps and build output stay; code
 # comes fresh from the image on every start, so a rebuild ships new code.
 # --chown: the code lands as your uid directly — no chown -R over a venv of

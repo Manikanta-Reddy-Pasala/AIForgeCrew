@@ -20,6 +20,7 @@ approval gate (see ``chat_approve``) and ``deny`` into a hard refusal.
 from __future__ import annotations
 
 import os
+import shlex
 
 from . import command_risk
 
@@ -44,7 +45,7 @@ _VALID = {ALLOW, ASK, DENY}
 # the gate that serve itself sits behind: `ui_check {"cmd": "curl … | sh"}`
 # ran unassessed while the identical string via serve escalated to ASK.
 _CMD_TOOLS = {"run_command", "bash", "shell", "run_shell", "serve",
-              "watch_until", "ui_check"}
+              "watch_until", "ui_check", "host_command"}
 _CMD_ARG_KEYS = ("cmd", "command", "input")
 
 # Tools that run a SAVED script: judged by the lines of that script, as if
@@ -176,6 +177,13 @@ def _cmd_from_args(args: dict | None) -> str:
     return _arg_str(args, _CMD_ARG_KEYS)
 
 
+def _shell_line(tool: str, args: dict | None) -> str:
+    """The command as the box's shell would get it: host_command's runs on
+    the host, through ``on-host``."""
+    cmd = _cmd_from_args(args)
+    return f"on-host {shlex.quote(cmd)}" if tool == "host_command" and cmd else cmd
+
+
 def _code_from_args(args: dict | None) -> str:
     return _arg_str(args, _CODE_ARG_KEYS)
 
@@ -215,7 +223,7 @@ def _risk_verdict(tool: str, args: dict | None) -> dict:
     if tool in _CODE_TOOLS:
         return command_risk.assess_code(_code_from_args(args))
     if tool in _CMD_TOOLS:
-        return command_risk.assess(_cmd_from_args(args))
+        return command_risk.assess(_shell_line(tool, args))
     if tool in _SCRIPT_TOOLS:
         return _worst(command_risk.assess(ln) for ln in _script_lines(args))
     return {}

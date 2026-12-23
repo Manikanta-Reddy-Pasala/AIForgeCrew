@@ -19,7 +19,9 @@ ALL = {"jira", "confluence", "gitlab", "sonar", "blackduck", "email"}
 def _web_on(monkeypatch):
     """These cases are about the INTEGRATION gate, so hold the (separate) web
     lockdown open — otherwise every assertion here also depends on whether the
-    box running the suite happens to allow page fetching."""
+    box running the suite happens to allow page fetching. Host access likewise
+    (its own cases: runtime/test_host_access.py)."""
+    monkeypatch.setenv("AIFORGE_HOST_ACCESS", "1")
     monkeypatch.setenv("AIFORGE_ALLOW_WEB_FETCH", "1")
     monkeypatch.delenv("AIFORGE_WEB_FETCH_DISABLE", raising=False)
     monkeypatch.delenv("AIFORGE_WEB_SEARCH_DISABLE", raising=False)

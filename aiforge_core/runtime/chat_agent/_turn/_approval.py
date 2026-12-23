@@ -17,7 +17,7 @@ from ._shared import (
 )
 
 _SHELL_TOOLS = ("run_command", "bash", "run_shell", "shell", "serve",
-                "watch_until", "ui_check")
+                "watch_until", "ui_check", "host_command")
 
 
 def _is_destructive_delete(cmd: str, cwd: str | None = None) -> bool:
@@ -181,9 +181,17 @@ def _compute_gate_decision(name, args, cwd, session_id, verdict):
     # silently ignored whenever the (default-OFF) mode toggle was off. Only
     # the ASK-POLICY gate is subordinate to the mode toggle; forced review
     # and destructive deletes always gate.
+    # A change to the HOST (./run.sh --host-access) gates whatever the toggle
+    # says, and the Approve also confirms a delete in it.
+    from aiforge_core.runtime import host_access
+    _host = host_access.is_change(verdict)
+    if _host and name in _SHELL_TOOLS:
+        args.pop("_refuse_outside_delete", None)
+        _destructive_del = True
     _gate = ((verdict["policy"] == tool_policy.ASK and _mode_approvals)
              or _force_review
-             or _destructive_del)
+             or _destructive_del
+             or _host)
     # A captured "commit directly" flag may auto-approve the gate ONLY when
     # the SOLE reason to gate is a pure whole-command git commit/add/push —
     # NEVER when a destructive delete (or any non-commit risk: forced review,
@@ -370,6 +378,9 @@ def _run_approval(name, args, cwd, session_id, convo, verdict, _destructive_del)
     # Approved → the human's Accept IS the delete confirmation, so
     # satisfy the run_command tool's confirm_delete gate (otherwise it
     # re-refuses and the model loops asking the user again).
+    from aiforge_core.runtime import host_access
+    if host_access.is_change(verdict):
+        args[host_access.APPROVED_KEY] = True
     if _destructive_del:
         args["confirm_delete"] = True
         if _removes_vcs_history(name, args, cwd):
@@ -408,7 +419,9 @@ def _approval_gate(name, args, cwd, session_id, convo):
     # attached, nobody would see it, so it does not run.
     from aiforge_core.runtime import chat_approve
     from aiforge_core.runtime.tools import delete_guard as _dg
+    from aiforge_core.runtime import host_access
     args.pop(_dg.VCS_APPROVED_KEY, None)     # only a human's Approve sets it
+    args.pop(host_access.APPROVED_KEY, None)
     _vcs = _removes_vcs_history(name, args, cwd)
     if _vcs and (session_id is None
                  or not chat_approve.approvals_required(session_id)):

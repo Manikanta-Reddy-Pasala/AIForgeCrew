@@ -31,6 +31,10 @@
 #   (default)    GUARDED: the box shares this machine's network (localhost,
 #                LAN, your model all work); the INTERNET only for hosts on
 #                Settings → Egress allowlist (web, git, ssh, scp, rsync, pip…)
+#   --host-access  the agent may use THIS machine's docker and terminal: reads
+#                run at once, changes wait for your Approve. The docker socket
+#                is root-equivalent; only where you trust the agent fully. Off
+#                again on the next start without it. Not with --isolated.
 #   --isolated   strict: an internal docker network — no host, no LAN either
 #                (AIFORGE_NETWORK=guarded|isolated does the same). There is no
 #                unlimited mode: run.sh always limits the internet.
@@ -322,6 +326,7 @@ _from_note=0                             # isolated only because of the fallback
 _HOST_CFG="${XDG_CONFIG_HOME:-$HOME/.config}/aiforge"
 _NET_FALLBACK="$_HOST_CFG/network-fallback"   # set when guarded cannot be enforced here
 _MOUNT_ARGS=()
+HOST_ACCESS=0                            # --host-access: this start only
 _ORIG_ARGS=("$@")
 WITH_GRAPHIFY=0
 WITH_LANGFUSE="${AIFORGE_LANGFUSE:-0}"
@@ -332,6 +337,7 @@ while [[ $# -gt 0 ]]; do
     --logs) DOCKER_ACTION=logs ;;
     --shell) DOCKER_ACTION=shell ;;
     --repos) AIFORGE_REPOS_DIR="${2:-}"; shift ;;
+    --host-access) HOST_ACCESS=1 ;;
     --mount) _MOUNT_ARGS+=("${2:-}"); shift ;;
     --guarded) NET=guarded; _NET_FLAG=1 ;;                     # the default: host network, internet via the allowlist
     --isolated) NET=isolated; _NET_FLAG=1 ;;                   # strict: no route out at all except the allowlist
@@ -958,6 +964,24 @@ EOF_SEED
     export AIFORGE_REPOS_DIR
     _cfiles+=(docker/compose.repos.yml); _extra=1
   fi
+  # Host access: the docker socket and the helper's token go into the box. Only
+  # for a real start; the helper itself starts once the box is up.
+  export AIFORGE_HOST_BRIDGE_PORT="${AIFORGE_HOST_BRIDGE_PORT:-18797}"
+  export AIFORGE_HOST_TOKEN_FILE="$_HOST_CFG/host-bridge.token"
+  if [[ "$HOST_ACCESS" == 1 && "$DOCKER_ACTION" == up && $TEST -eq 0 && -z "${MAINT:-}" ]]; then
+    [[ "${ISOLATED:-0}" == 0 ]] || _fatal \
+      "--host-access cannot be combined with the isolated network: it opens the machine that network closes off." \
+      "Drop one of them (to retry the default network: ./run.sh --guarded --host-access)."
+    command -v python3 >/dev/null 2>&1 || _fatal "--host-access needs python3 on this machine (its helper is a python script)."
+    [[ -S /var/run/docker.sock ]] || _fatal "--host-access: /var/run/docker.sock is not there on this machine."
+    mkdir -p "$_HOST_CFG"
+    # Written in place: the running box has this very file mounted.
+    ( umask 077; python3 -c 'import secrets; print(secrets.token_hex(32))' > "$AIFORGE_HOST_TOKEN_FILE" )
+    chmod 600 "$AIFORGE_HOST_TOKEN_FILE"
+    _cfiles+=(docker/compose.host.yml); _extra=1
+    echo "!! host access is ON: the agent can use this machine's docker and terminal. The docker" \
+         "socket is root-equivalent, and approvals prevent mistakes, not a determined attack." >&2
+  fi
   # Extra folders. The LIST is ~/.aiforge/mounts.list (Settings and the chat's
   # mount_folder add to it) — but ~/.aiforge is inside the box, so the box could
   # write its own host access into it. A folder is mounted only once THIS host
@@ -1039,7 +1063,7 @@ EOF_SEED
   for _a in ${_ORIG_ARGS[@]+"${_ORIG_ARGS[@]}"}; do
     if (( _skip )); then _skip=0; continue; fi
     case "$_a" in
-      --docker|--stop|--logs|--shell) ;;
+      --docker|--stop|--logs|--shell|--host-access) ;;
       --repos|--mount) _skip=1 ;;
       *) _pass+=("$_a") ;;
     esac
@@ -1077,12 +1101,41 @@ EOF_SEED
     echo $! >"$_AWAKE_PID"
   }
 
+  # Host half of --host-access (scripts/host-bridge.py), same bookkeeping.
+  _HOST_PID="$_HOST_CFG/host-bridge.pid"; _HOST_LOG="$_HOST_CFG/host-commands.log"
+  _stop_host_bridge() {
+    local _p i
+    [[ -f "$_HOST_PID" && ! -L "$_HOST_PID" ]] || return 0
+    _p="$(cat "$_HOST_PID" 2>/dev/null)" || _p=""
+    if [[ "$_p" =~ ^[0-9]+$ ]] && ps -ww -p "$_p" -o command= 2>/dev/null | grep -q host-bridge; then
+      kill "$_p" 2>/dev/null || true
+      for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$_p" 2>/dev/null || break; sleep 0.2; done
+    fi
+    rm -f "$_HOST_PID"
+  }
+  _start_host_bridge() {
+    local out="$_HOST_CFG/host-bridge.log" i
+    nohup python3 "$PWD/scripts/host-bridge.py" "$AIFORGE_HOST_TOKEN_FILE" "$_HOST_LOG" \
+      "$AIFORGE_HOST_BRIDGE_PORT" >"$out" 2>&1 </dev/null &
+    echo $! >"$_HOST_PID"
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+      grep -q 'listening on' "$out" 2>/dev/null && return 0
+      kill -0 "$(cat "$_HOST_PID")" 2>/dev/null || break
+      sleep 0.2
+    done
+    rm -f "$_HOST_PID"
+    echo "!! host access: the terminal helper did not start ($(tail -1 "$out" 2>/dev/null))." \
+         "Port $AIFORGE_HOST_BRIDGE_PORT taken? Set AIFORGE_HOST_BRIDGE_PORT. Host docker still works." >&2
+  }
+
   case "$DOCKER_ACTION" in
     # stop, not down: the container keeps what the agent installed in it
     # (apt, npm -g …) until the image is rebuilt.
-    stop)  _stop_awake_bridge; exec "${DC[@]}" stop ;;
+    stop)  _stop_awake_bridge; _stop_host_bridge; exec "${DC[@]}" stop ;;
     logs)  exec "${DC[@]}" logs -f aiforge ;;
-    shell) exec docker exec -it -u "$AIFORGE_UID:$AIFORGE_GID" \
+    # By name, not uid:gid: docker then adds the user's groups (the host's
+    # docker group). You type here yourself, so a host change is approved.
+    shell) exec docker exec -it -u "$AIFORGE_USER" -e AIFORGE_HOST_APPROVED=1 \
              -w "${AIFORGE_REPOS_DIR:-$AIFORGE_HOME/.aiforge/repos}" aiforge bash ;;
   esac
   if [[ $TEST -eq 1 || -n "${MAINT:-}" ]]; then
@@ -1128,6 +1181,7 @@ EOF_SEED
       unguarded) docker rm -f aiforge >/dev/null 2>&1 || true ;;
     esac
   fi
+  _stop_host_bridge                     # an earlier start's; started again below
   echo "==> docker mode: building the sandbox image (first time: a few minutes)…"
   if [[ "${ISOLATED:-0}" == 1 || "${GUARDED:-0}" == 1 ]]; then
     # The allowlist's volume belongs to the controller's unprivileged user
@@ -1153,10 +1207,12 @@ EOF_SEED
   [[ "${ISOLATED:-0}" == 1 ]] && _verify_isolated
   [[ "${GUARDED:-0}" == 1 ]] && _verify_guarded
   _start_awake_bridge
+  [[ "$HOST_ACCESS" != 1 ]] || _start_host_bridge
   echo ""
   echo "  AIForge sandbox → $(_ui_scheme)://${HOST}:${PORT}/ui/"
   echo "  sees from this machine: ${AIFORGE_MOUNTS//:/, }"
   echo "  projects: ${AIFORGE_REPOS_DIR:-$AIFORGE_CONFIG_DIR/repos}   (full rights inside the box)"
+  [[ "$HOST_ACCESS" != 1 ]] || echo "  host access: ON (docker + terminal) — commands logged in $_HOST_LOG"
   echo "  first start installs its dependencies — follow it: ./run.sh --logs"
   echo "  stop: ./run.sh --stop   ·   shell inside: ./run.sh --shell"
   # The other two ways in talk to this same box.

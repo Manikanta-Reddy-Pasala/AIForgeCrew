@@ -1,0 +1,15 @@
+# Added by `./run.sh --host-access` only: the box may use THIS machine's docker
+# and terminal. The docker socket is root-equivalent on a Linux host — nothing
+# here is a boundary; see docs/ADVANCED.md, "Host access".
+services:
+  aiforge:
+    build:
+      args:
+        HOST_ACCESS: "1"          # the docker CLI, and the docker / on-host commands
+    environment:
+      AIFORGE_HOST_ACCESS: "1"
+      AIFORGE_HOST_BRIDGE_PORT: ${AIFORGE_HOST_BRIDGE_PORT:-18797}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # The helper's token (scripts/host-bridge.py), written by run.sh.
+      - ${AIFORGE_HOST_TOKEN_FILE:?set by run.sh}:/run/aiforge-host-token:ro

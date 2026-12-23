@@ -939,7 +939,12 @@ def _t_run_command(args: dict, cwd: str) -> dict:
     same healthy build 15 times without one finishing."""
     args, dropped = _drop_tail_pipe(args)
     args, fast = _fast_maven(args)
-    res = _t_run_command_reuse(args, cwd)
+    from aiforge_core.runtime import host_access
+    mark = host_access.set_approved(bool(args.get(host_access.APPROVED_KEY)))
+    try:
+        res = _t_run_command_reuse(args, cwd)
+    finally:
+        host_access.reset_approved(mark)
     if fast and isinstance(res, dict):
         res["note"] = ((str(res.get("note")) + " ") if res.get("note") else "") + (
             f"(fast Maven run: {fast}; the final check builds in full)")
