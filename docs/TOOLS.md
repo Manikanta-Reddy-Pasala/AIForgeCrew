@@ -277,7 +277,7 @@ in chat and in the Doer alike — the query string was unfiltered outbound data.
 
 | Tool | Args | Does | Gate |
 |---|---|---|---|
-| `host_command` | `{cmd, cwd}` | run a shell command on the HOST; exists only after `./run.sh --host-access` | reads: allow · changes: always ASK, refused unattended |
+| `host_command` | `{cmd, cwd}` | run a shell command on the HOST; exists only after `./run.sh --host-access` | reads: allow · changes: ASK (runs at once with the chat's approvals off), refused in tickets |
 | `mount_folder` | `{path}` | **request** a host folder — it lands on the next `./run.sh`, and only once the HOST approves it (`--mount` or a prompt). An entry is a request, never a grant | ASK (allow in-box) |
 | `unmount_folder` | `{path}` | drop a folder from the request list | allow |
 | `save_secret` | `{name, value, purpose}` | store a key/token in the `security/` folder; memory records only WHERE it is, never the value | allow |

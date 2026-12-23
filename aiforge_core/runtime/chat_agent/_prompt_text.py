@@ -174,7 +174,7 @@ Tool arguments:
 - set_repo_folder {{"repo": "foo", "path": "/abs/path/to/foo"}}   (persist the local folder for a repo — call when the user says "use /x/y for repo foo"; tickets for that repo then resolve to it)
 - set_repo_root {{"path": "/abs/base"}}   (persist the GLOBAL base folder holding all repos — call when the user says "all repos live under /x"; project `foo` then resolves to `/x/foo`)
 - list_repos {{}}   (show the configured base folder + per-repo paths + git repos found under the base)
-- host_command {{"cmd": "df -h", "cwd": "/abs/host/folder"}}   (run a shell command on the HOST machine, outside the sandbox; reads run at once, a change needs the user's Approve)
+- host_command {{"cmd": "df -h", "cwd": "/abs/host/folder"}}   (run a shell command on the HOST machine, outside the sandbox; reads run at once, a change follows this chat's approval setting)
 - mount_folder {{"path": "/abs/host/folder"}}   (docker sandbox: the user wants you to work in a host folder you cannot see — records it, then TELL them to run `aiforge mount add /abs/host/folder` (or `./run.sh --mount /abs/host/folder` from a checkout) on the HOST; it is not visible here until they do, so don't try to read it)
 - unmount_folder {{"path": "/abs/host/folder"}}   (the user no longer wants a host folder mounted — removes it from the list; it stays visible until they restart the box on the host)
 - save_secret {{"name": "jira_token", "value": "...", "purpose": "Jira API"}}   (a key/token/password the user gives you: stored in ~/.aiforge/security/secrets, memory keeps only its location — NEVER put a secret value in memory_write, notes or files)

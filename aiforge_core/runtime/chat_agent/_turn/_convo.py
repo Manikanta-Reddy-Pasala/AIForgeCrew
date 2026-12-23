@@ -155,8 +155,8 @@ def _host_directive() -> str:
             "containers, not this box's), and `on-host '<command>'` runs a shell "
             "command on the host itself. Use them only when the task is about the "
             "host. Reads run at once; a change (stop, restart, rm, up, build, "
-            "install, a file write) waits for the user's Approve, so send it as its "
-            "own command, never inside a script. Folders you mount with `docker run "
+            "install, a file write) follows this chat's approval setting. Send it as "
+            "its own command, not inside a script. Folders you mount with `docker run "
             "-v` or compose are HOST paths. This box is the container `aiforge`: "
             "never stop, restart or remove it or the `aiforge-*` containers.")
 

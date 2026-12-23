@@ -238,6 +238,8 @@ def _watch_until_blocking(args: dict, cwd: str) -> dict:
     point — a 30-check watch costs one request, not thirty, which matters now
     that there is a per-minute ceiling on model calls.
     """
+    from aiforge_core.runtime import host_access
+
     from .._shell import _t_run_command
     from aiforge_core.runtime import chat_cancel
     cmd, until, rx, refusal = _watch_setup(args)
@@ -258,7 +260,9 @@ def _watch_until_blocking(args: dict, cwd: str) -> dict:
             return steered(checks=checks, last=_tail(last) if last else None)
         checks += 1
         with watch_owns_process():
-            last = _t_run_command({"cmd": cmd, "timeout": per_cmd}, cwd)
+            last = _t_run_command({"cmd": cmd, "timeout": per_cmd,
+                                   host_access.APPROVED_KEY:
+                                       args.get(host_access.APPROVED_KEY)}, cwd)
         elapsed = round(time.monotonic() - started, 1)
         done = _check_outcome(last, until, rx, checks, elapsed)
         if done is not None:

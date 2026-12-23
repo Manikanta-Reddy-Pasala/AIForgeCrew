@@ -21,6 +21,8 @@ import subprocess
 import threading
 import time
 
+from aiforge_core.runtime import host_access
+
 # pid → {proc, cmd, url, port, log_path, pgid, started_at, ttl}
 _SERVICES: dict[int, dict] = {}
 # Services the reaper stopped for running past their ttl, so the next
@@ -241,12 +243,16 @@ def _await_url(proc, log_path: str, port_hint: str,
     return None, port_hint, None
 
 
-def _spawn_service(cmd: str, base: str):
+def _spawn_service(cmd: str, base: str, approved: bool = False):
     """``(log_path, proc, error)``. A Popen failure must not leak the opened
     log file handle."""
     log_path, logf = _open_service_log()
     try:
-        proc = subprocess.Popen(cmd, shell=True, cwd=base, text=True,
+        env = dict(os.environ)
+        env.pop(host_access.APPROVED_ENV, None)
+        if approved:
+            env[host_access.APPROVED_ENV] = "1"
+        proc = subprocess.Popen(cmd, shell=True, cwd=base, text=True, env=env,
                                 stdout=logf, stderr=subprocess.STDOUT,
                                 start_new_session=True)
         return log_path, proc, ""
@@ -289,7 +295,8 @@ def serve(args: dict, cwd: str | None = None) -> dict:
     _ensure_reaper()        # auto-cleanup forgotten services
     _reap()                 # opportunistically clear dead/expired first
 
-    log_path, proc, err = _spawn_service(cmd, base)
+    log_path, proc, err = _spawn_service(
+        cmd, base, bool(args.get(host_access.APPROVED_KEY)))
     if proc is None:
         return {"ok": False, "error": err}
     _register_service(proc, cmd, port_hint, log_path, ttl)

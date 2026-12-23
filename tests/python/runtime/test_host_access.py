@@ -1,5 +1,5 @@
 """`./run.sh --host-access`: what reads the host runs, what changes it waits for
-a human — whatever the approval toggle says — and never runs unattended."""
+a human — unless the chat's approvals are off — and never runs in a ticket."""
 from __future__ import annotations
 
 import asyncio
@@ -113,19 +113,62 @@ def _chat_gate(monkeypatch, name, args, answer, session_id=7, approvals=False):
 @pytest.mark.parametrize("name,cmd", [
     ("run_command", "docker rm -f web"), ("run_command", "on-host 'rm -rf /srv/x'"),
     ("host_command", "rm -rf /srv/x"), ("host_command", "touch /srv/x")])
-def test_chat_asks_even_with_approvals_off(on, monkeypatch, name, cmd):
+def test_chat_asks_with_approvals_on(on, monkeypatch, name, cmd):
     args = {"cmd": cmd, ha.APPROVED_KEY: True}          # a mark the model forged
-    events, out = _chat_gate(monkeypatch, name, args, "reject")
+    events, out = _chat_gate(monkeypatch, name, args, "reject", approvals=True)
     assert events[0]["type"] == "approval" and events[0]["reason"].startswith(ha.REASON)
     assert out == "return" and ha.APPROVED_KEY not in args
     args = {"cmd": cmd}
-    events, out = _chat_gate(monkeypatch, name, args, "approve")
+    events, out = _chat_gate(monkeypatch, name, args, "approve", approvals=True)
     assert out is None and args[ha.APPROVED_KEY] is True and args["confirm_delete"] is True
+
+
+@pytest.mark.parametrize("name,cmd", [
+    ("run_command", "docker rm -f web"), ("run_command", "on-host 'rm -rf /srv/x'"),
+    ("run_command", "bash deploy.sh"), ("serve", "docker compose up"),
+    ("host_command", "rm -rf /srv/x"), ("host_command", "touch /srv/x")])
+def test_chat_never_asks_with_approvals_off(on, monkeypatch, name, cmd):
+    args = {"cmd": cmd}
+    assert _chat_gate(monkeypatch, name, args, "reject") == ([], None)
+    assert args[ha.APPROVED_KEY] is True and "_refuse_outside_delete" not in args
+
+
+def test_each_chat_follows_its_own_switch(on, monkeypatch, tmp_path):
+    """The real settings: off in chat 7 only, chat 8 still asks."""
+    from aiforge_core.config import approval_settings
+    from aiforge_core.runtime import chat_approve
+    from aiforge_core.runtime.chat_agent._turn import _approval
+    monkeypatch.setenv("AIFORGE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(chat_approve, "wait", lambda sid: {"decision": "reject"})
+    approval_settings.set_session(7, "chat", False)
+
+    def asks(sid):
+        gen = _approval._approval_gate("host_command", {"cmd": "docker restart web"},
+                                       "/tmp", sid, [])
+        return any(e["type"] == "approval" for e in gen)
+    assert not asks(7)
+    assert asks(8)
+
+
+def test_approvals_off_does_not_open_a_delete_in_the_box(on, monkeypatch):
+    args = {"cmd": "rm -rf /srv/x && docker rm web"}
+    _chat_gate(monkeypatch, "run_command", args, "reject")
+    assert args["_refuse_outside_delete"] == ["/srv/x"]
+
+
+def test_a_service_carries_the_approval(on, monkeypatch):
+    from aiforge_core.runtime.tools import serve
+    for approved, want in ((True, "[1]"), (False, "[]")):
+        path, proc, err = serve._spawn_service(
+            f'printf "[%s]" "${ha.APPROVED_ENV}"', "/tmp", approved)
+        assert not err
+        proc.wait(10)
+        assert Path(path).read_text() == want
 
 
 def test_chat_does_not_ask_for_a_read(on, monkeypatch):
     args = {"cmd": "docker ps", ha.APPROVED_KEY: True}
-    assert _chat_gate(monkeypatch, "run_command", args, "reject") == ([], None)
+    assert _chat_gate(monkeypatch, "run_command", args, "reject", approvals=True) == ([], None)
     assert ha.APPROVED_KEY not in args
 
 
@@ -138,10 +181,10 @@ def test_an_autonomous_chat_run_is_refused(on, monkeypatch):
 
 # ── the pipeline gate ─────────────────────────────────────────────────────
 
-def _pipeline(monkeypatch, emitter, answer="approve"):
+def _pipeline(monkeypatch, emitter, answer="approve", approvals=True):
     from aiforge_core.runtime import chat_approve, tool_gate
     monkeypatch.setenv("AIFORGE_UNATTENDED_DANGEROUS", "1")
-    monkeypatch.setattr(chat_approve, "approvals_required", lambda sid: False)
+    monkeypatch.setattr(chat_approve, "approvals_required", lambda sid: approvals)
     monkeypatch.setattr(chat_approve, "has_emitter", lambda sid: emitter)
     monkeypatch.setattr(chat_approve, "emit", lambda sid, ev: None)
     monkeypatch.setattr(chat_approve, "request", lambda sid: 1)
@@ -162,6 +205,15 @@ def test_a_ticket_run_may_read_but_not_change(on, monkeypatch):
 
 def test_an_approval_covers_one_call_only(on, monkeypatch):
     assert _pipeline(monkeypatch, emitter=True) == (None, "1", None, None)
+
+
+def test_team_chat_never_asks_with_approvals_off(on, monkeypatch):
+    got = _pipeline(monkeypatch, emitter=True, answer="reject", approvals=False)
+    assert got == (None, "1", None, "1")
+
+
+def test_a_ticket_is_refused_whatever_the_toggle(on, monkeypatch):
+    assert _pipeline(monkeypatch, emitter=False, approvals=False)[0]["blocked"] == "risk"
 
 
 # ── inside the box: the commands themselves ───────────────────────────────

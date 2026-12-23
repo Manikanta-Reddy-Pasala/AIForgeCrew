@@ -8,8 +8,9 @@ box can turn it on) gives the box two ways out:
   through ``scripts/host-bridge.py``.
 
 A command that only reads (``docker ps``, ``on-host df -h``) runs freely. One
-that changes the host needs a human's Approve, whatever the chat's approval
-toggle says, and is refused where no human is attached. That is checked twice:
+that changes the host needs a human's Approve, unless the user turned approvals
+off for that chat, and is refused where no chat is attached (a ticket). That is
+checked twice:
 
 1. ``command_change`` reads the command text, so the chat can ask first;
 2. in the box, ``docker`` and ``on-host`` are this very file run as a script

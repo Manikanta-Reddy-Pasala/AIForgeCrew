@@ -273,7 +273,7 @@ them (`~/.config/aiforge/approved-mounts`); home itself and `/` are refused
 
 `./run.sh --host-access` widens this for one start: the host's docker socket and
 a host terminal (`runtime/host_access.py`, `scripts/host-bridge.py`). Changes to
-the host always ask, and are refused unattended; it is not a boundary (see
+the host follow the chat's approval switch, and are refused in tickets; it is not a boundary (see
 ADVANCED.md, "Host access").
 
 ### `--isolated`

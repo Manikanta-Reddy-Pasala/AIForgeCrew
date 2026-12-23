@@ -32,7 +32,7 @@
 #                LAN, your model all work); the INTERNET only for hosts on
 #                Settings → Egress allowlist (web, git, ssh, scp, rsync, pip…)
 #   --host-access  the agent may use THIS machine's docker and terminal: reads
-#                run at once, changes wait for your Approve. The docker socket
+#                run at once, changes follow the chat's approval switch. The socket
 #                is root-equivalent; only where you trust the agent fully. Off
 #                again on the next start without it. Not with --isolated.
 #   --isolated   strict: an internal docker network — no host, no LAN either

@@ -333,7 +333,7 @@ CATALOG: dict = {
                       {"path": "s"}, ("path",)),
     "list_repos": ("Show configured repo folders.", {}, ()),
     "host_command": ("Run a shell command on the HOST machine, outside the sandbox. "
-                     "Reads run at once; a change waits for the user's Approve.",
+                     "Reads run at once; a change follows this chat's approval setting.",
                      {"cmd": "s", "cwd": "s", "description": "s", "timeout": "i",
                       "background": "b"}, ("cmd",)),
     "mount_folder": ("Docker sandbox: ask for a HOST folder to be mounted (same "

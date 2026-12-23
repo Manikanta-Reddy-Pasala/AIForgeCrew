@@ -181,17 +181,23 @@ def _compute_gate_decision(name, args, cwd, session_id, verdict):
     # silently ignored whenever the (default-OFF) mode toggle was off. Only
     # the ASK-POLICY gate is subordinate to the mode toggle; forced review
     # and destructive deletes always gate.
-    # A change to the HOST (./run.sh --host-access) gates whatever the toggle
-    # says, and the Approve also confirms a delete in it.
+    # A change to the HOST (./run.sh --host-access) follows the toggle. ON: it
+    # asks, and the Approve also confirms a delete in it. OFF in this chat: that
+    # is the approval, for every command (a script may call docker too).
     from aiforge_core.runtime import host_access
     _host = host_access.is_change(verdict)
     if _host and name in _SHELL_TOOLS:
-        args.pop("_refuse_outside_delete", None)
-        _destructive_del = True
+        if name == "host_command":           # its paths are the host's
+            args.pop("_refuse_outside_delete", None)
+        if _mode_approvals:
+            _destructive_del = True
+        else:
+            args["confirm_delete"] = True
+    if host_access.enabled() and session_id is not None and not _mode_approvals:
+        args[host_access.APPROVED_KEY] = True
     _gate = ((verdict["policy"] == tool_policy.ASK and _mode_approvals)
              or _force_review
-             or _destructive_del
-             or _host)
+             or _destructive_del)
     # A captured "commit directly" flag may auto-approve the gate ONLY when
     # the SOLE reason to gate is a pure whole-command git commit/add/push —
     # NEVER when a destructive delete (or any non-commit risk: forced review,

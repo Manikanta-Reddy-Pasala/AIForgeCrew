@@ -192,9 +192,10 @@ The box then has:
   host (`scripts/host-bridge.py`, `127.0.0.1` only, needs a token) runs it.
 
 Commands that only read (`docker ps`, `docker logs`, `on-host 'df -h'`) run at
-once. Anything else waits for your Approve in the chat, **even with approvals
-turned off** for that chat mode. Tickets, jobs and scripts have nobody to
-approve, so there a change is refused. Reading a credentials file also asks.
+once. Anything else (and reading a credentials file) follows the chat's approval
+switch: **on**, it waits for your Approve; **off**, it runs without asking.
+Tickets have no chat, so there a change is refused. A scheduled job that runs in
+a chat follows that chat's switch.
 `./run.sh --shell` is you typing, so nothing asks there.
 
 Every `on-host` command is logged in `~/.config/aiforge/host-commands.log`.
