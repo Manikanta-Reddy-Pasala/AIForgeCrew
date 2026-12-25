@@ -81,9 +81,10 @@ def _close_goals(st: dict, session_id, chat_cancel, steps=(),
             isinstance(s, dict) and s.get("type") == "stopped" for s in steps or ())
         final = str(st.get("final_text") or "").strip()
         # "(stopped: hit the time budget…)", "⚠ …": the turn gave up, the
-        # goal is not reached.
+        # goal is not reached — nor when the answer itself says so at its end.
+        from ._side_tasks import _gave_up
         completed = (not st.get("awaiting") and not left and bool(final)
-                     and not final.startswith(("(stopped", "⚠"))
+                     and not _gave_up(final)
                      and not chat_cancel.is_cancelled(session_id))
         chat_goals.finish_turn(session_id, completed=completed)
     except Exception:  # noqa: BLE001 — never break a turn's end over goals

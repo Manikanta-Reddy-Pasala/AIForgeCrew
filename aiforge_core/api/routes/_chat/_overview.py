@@ -27,16 +27,20 @@ def chat_overview(session_id: int,
     if not chat_store.get_session(session_id):
         raise HTTPException(404, f"session {session_id} not found")
     g = chat_goals.goals(session_id)
+    turn = chat_decisions.current_turn(session_id)
+    parked = chat_goals.parked(g, turn)
     return {"goals": [{**{k: x.get(k) for k in _GOAL_KEYS if x.get(k) is not None},
                        # one short sentence for the panel (older goals: made now)
                        "title": chat_goals.short_title(x.get("text") or "", x.get("title") or "")
-                       or (x.get("text") or "")[:90]}
+                       or (x.get("text") or "")[:90],
+                       # open, but of an earlier message: folded in the panel
+                       **({"parked": True} if x.get("id") in parked else {})}
                       for x in g.get("goals") or []],
             "now": list(g.get("now") or []),
             "current": g.get("current") or "",
             "asked": g.get("asked") or "",
             "decisions": chat_decisions.rows(session_id)[-limit:],
-            "turn": chat_decisions.current_turn(session_id)}
+            "turn": turn}
 
 
 @router.get("/api/chat/sessions/{session_id}/background",

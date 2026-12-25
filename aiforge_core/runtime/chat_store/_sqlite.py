@@ -261,6 +261,12 @@ class _SqliteChatStore:
             ).fetchall()
         return [_message_out(dict(r)) for r in rows]
 
+    def last_user_at(self, session_id) -> "str | None":
+        with self._conn() as c:
+            r = c.execute("SELECT created_at FROM chat_messages WHERE session_id=? "
+                          "AND role='user' ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
+        return r["created_at"] if r else None
+
     def _session_cwds(self) -> dict:
         """``{session_id: cwd}`` for every session — the stored fact a search
         is scoped to a project by."""

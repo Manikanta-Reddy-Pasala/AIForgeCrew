@@ -88,6 +88,12 @@ _SYSTEM = (
     "still fails\", \"now try X for it\", \"not good enough\") → that goal, "
     "status \"open\" again, its text rewritten with the change. A turn "
     "ending does not mean the user's aim was reached.\n"
+    "- An OPEN goal that is finished → its status \"done\", out of \"now\": the "
+    "user says so (\"that works now\", \"done, thanks\", \"I fixed it "
+    "myself\"), or the message moves on to other work and THE AGENT'S LAST "
+    "ANSWER plainly reports that whole goal finished. Not when the answer says "
+    "something of it is left, failed or not confirmed, and not when you are "
+    "unsure: then it stays open.\n"
     "- A goal marked done is never dropped: undoing or removing done work "
     "(\"remove it\", \"revert that\") is a new goal.\n"
     "\"now\" lists the ids of the goals the agent works on for this message "
@@ -263,8 +269,16 @@ def short_title(text: str, given: str = "") -> str:
     return out or _flat(text, _TITLE_CHARS)
 
 
+#: Ends the preamble of a side task (_side_tasks._context_preamble).
+_SIDE_TASK_MARK = "\n\nThe side task:\n"
+
+
 def _users_words(text: str) -> str:
-    """The user's own words: blocks the harness appends are cut."""
+    """The user's own words: blocks the harness appends are cut, and so are
+    the parent chat's messages a side task's request starts with."""
+    text = str(text or "")
+    if text.startswith("This is a SIDE TASK") and _SIDE_TASK_MARK in text:
+        text = text.split(_SIDE_TASK_MARK, 1)[1]
     try:
         from aiforge_core.runtime.chat_agent._turn._convo import strip_turn_note
         text = strip_turn_note(text or "")
@@ -275,6 +289,21 @@ def _users_words(text: str) -> str:
 
 def _open(data: dict) -> list:
     return [g for g in data["goals"] if g.get("status") == OPEN]
+
+
+def parked(data: dict, turn: "int | None") -> set:
+    """Ids of the open goals of earlier messages: not worked on now, and not
+    set or changed by the newest one. The panel folds them away."""
+    if turn is None:
+        return set()
+    out = set()
+    for g in _open(data):
+        seen = [g.get("turn"), g.get("reopened_turn")] + \
+            [u.get("turn") for u in g.get("updates") or [] if isinstance(u, dict)]
+        if g["id"] not in (data.get("now") or []) \
+                and max((t for t in seen if isinstance(t, int)), default=0) < turn:
+            out.add(g["id"])
+    return out
 
 
 def _new_id(data: dict) -> str:
@@ -345,7 +374,7 @@ def _prompt(data: dict, message: str, mid_run: bool, said: str,
     if working_on:
         parts.append(f"THE STEP THE AGENT IS ON RIGHT NOW: {_flat(working_on, 400)}")
     if said:
-        parts.append(f"THE AGENT'S LAST ANSWER (context only):\n{_flat(said, 1200)}")
+        parts.append(f"THE AGENT'S LAST ANSWER (context only):\n{_ends(said)}")
     if data.get("asked"):
         parts.append(f"THE AGENT ASKED THE USER: {data['asked']}")
         if data.get("asked_about"):
@@ -355,6 +384,12 @@ def _prompt(data: dict, message: str, mid_run: bool, said: str,
             else "sent as a new message")
     parts.append(f"THE USER'S NEW MESSAGE ({when}):\n{message[:6000]}")
     return "\n\n".join(parts)
+
+
+def _ends(said: str) -> str:
+    """The last answer's start and end: what is left undone is said last."""
+    t = _flat(said, 100_000)
+    return t if len(t) <= 1600 else f"{t[:1000]} … {t[-600:]}"
 
 
 _WORD = re.compile(r"[A-Za-z0-9_]{4,}")
@@ -398,6 +433,7 @@ def _apply(data: dict, reply: dict, message: str, turn,
     changes: list = []
     new_ids: list = []
     seen: set = set()
+    finished = False
     wanted = {str(x or "").strip() for x in reply.get("now") or []}
     for row in reply.get("goals") or []:
         if not isinstance(row, dict):
@@ -417,6 +453,16 @@ def _apply(data: dict, reply: dict, message: str, turn,
                 g["status"] = DROPPED
                 g["closed_turn"] = turn
                 changes.append(f"dropped {gid}: {g['text'][:160]}")
+                continue
+            if status == DONE and g["status"] == OPEN and gid not in wanted \
+                    and not (mid_run and gid in prev_now):
+                # Finished, though its own turn could not close it (it was
+                # stopped, or a step had failed): it stayed on the panel for
+                # good. The work in hand is closed by the turn's end only.
+                g["status"] = DONE
+                g["closed_turn"] = turn
+                changes.append(f"finished {gid}: {g['text'][:160]}")
+                finished = True
                 continue
             if status == OPEN and g["status"] != OPEN and _kept_closed(g, message):
                 continue                     # the user closed it: it stays closed
@@ -469,8 +515,10 @@ def _apply(data: dict, reply: dict, message: str, turn,
             now.append(gid)
     now += [g for g in new_ids if g not in now]
     stale = _restates_a_goal(reply.get("current"), data["goals"])
-    if not now and stale and not mid_run and _is_question(message):
-        reply = {**reply, "now": [], "current": ""}      # a question: no work
+    if not now and not mid_run and (
+            (stale and (finished or _is_question(message))) or _asks_info(message)):
+        # a question, or "that works now": no work
+        reply = {**reply, "now": [], "current": ""}
     if not now and (reply.get("now") or str(reply.get("current") or "").strip()):
         # The reply named work it did not list as a goal: the message is that
         # work (never lose it to an empty "now"). A "current" that only
@@ -525,6 +573,18 @@ _QUESTION_START = re.compile(
     r"does|do|did|should|would|will|has|have)\b", re.I)
 
 
+#: A question that only wants an answer ("ok and what does X do?"), not work
+#: asked for as one ("can you rename it?", "what about the other one?").
+_INFO_QUESTION = re.compile(
+    r"^\W*(?:(?:ok|okay|and|so|thanks|thank you|great|also|but|btw)\b\W*)*"
+    r"(?:(?:what|how)(?!\s+(?:about|if)\b)|why|where|when|which|who|whose|is|are|was|"
+    r"were|does|do|did|has|have)\b[^?.;\n]*\?\s*$", re.I)
+
+
+def _asks_info(message: str) -> bool:
+    return bool(_INFO_QUESTION.match(str(message or "").strip()))
+
+
 def _is_question(message: str) -> bool:
     m = str(message or "").strip()
     return m.endswith("?") or bool(_QUESTION_START.match(m))
@@ -540,7 +600,9 @@ _GIVE_UP_RE = re.compile(
 
 
 def _drops_everything(before_open: list, data: dict, message: str) -> bool:
-    return (bool(before_open) and not _open(data)
+    was_open = {g["id"] for g in before_open}
+    return (any(g["id"] in was_open and g.get("status") == DROPPED for g in data["goals"])
+            and not _open(data)
             and not _GIVE_UP_RE.search(message))
 
 
@@ -701,7 +763,8 @@ def _update(session_id, text, out, *, role, mid_run, said, turn, working_on,
             out["only_drops"] = (not reply.get("now")
                                  and not str(reply.get("current") or "").strip()
                                  and "?" not in text)
-            q = _flat(reply.get("question"), 400)
+            # a plain question is answered, never met with one about the goals
+            q = "" if _asks_info(text) else _flat(reply.get("question"), 400)
             if not q and not asked_before:
                 q = (_vague_pick(before, changes, text, mid_run)
                      or (_confirm_drop(_open(before))
@@ -1077,5 +1140,5 @@ def forget(session_id) -> None:
 
 
 __all__ = ["MARK", "TURN_NOTE_MARK", "short_title", "ask_directive", "drop_reply", "keep_unread", "turn_note", "block", "drop_after_turn", "enabled",
-           "finish_turn", "forget", "goals", "now_directive", "on_message",
+           "finish_turn", "forget", "goals", "now_directive", "on_message", "parked",
            "render"]

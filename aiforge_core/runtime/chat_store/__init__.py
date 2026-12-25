@@ -26,6 +26,7 @@ from ._api import (
     get_media,
     get_messages,
     get_session,
+    last_user_at,
     list_media,
     list_sessions,
     message_checkpoint,

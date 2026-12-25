@@ -121,6 +121,11 @@ def get_messages(session_id: int) -> list[dict]:
     return _backend().get_messages(session_id)
 
 
+def last_user_at(session_id: int) -> "str | None":
+    """When the user last wrote in the chat (ISO, UTC); no transcript read."""
+    return _backend().last_user_at(session_id)
+
+
 def _session_projects() -> dict:
     """``{session_id: project key}`` from each session's stored folder. Soft-
     fails to ``{}`` (then nothing is labelled, and a scoped search is empty)."""

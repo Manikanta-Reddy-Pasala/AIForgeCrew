@@ -111,7 +111,7 @@ _SIDE_RECENT_S, _SIDE_SHOWN = 6 * 3600, 6
 
 def _side_items(session_id) -> list:
     """The chat's side tasks: queued and running ones, and the last few that
-    ended (done or stopped) — several run at once, each its own row. Read
+    ended (done or stopped), until the user writes again — several run at once, each its own row. Read
     straight from the store (no settle write, no transcript read per poll);
     a task marked running whose run is gone shows as stopped."""
     import time
@@ -134,9 +134,16 @@ def _side_items(session_id) -> list:
         if state in ("running", "queued"):
             out.append(row)
         elif ended and time.time() - ended < _SIDE_RECENT_S:
-            done.append((ended, row))
+            done.append((ended, row, bool(task.get("posted"))))
+    if done:
+        # Its answer is in the chat and the user has gone on since: history.
+        try:
+            wrote = _num(chat_store.last_user_at(int(session_id))) or 0
+        except Exception:  # noqa: BLE001
+            wrote = 0
+        done = [d for d in done if not (d[2] and d[0] < wrote)]
     done.sort(key=lambda e: e[0], reverse=True)
-    return out + [r for _, r in done[:_SIDE_SHOWN]]
+    return out + [d[1] for d in done[:_SIDE_SHOWN]]
 
 
 def _num(t) -> "float | None":

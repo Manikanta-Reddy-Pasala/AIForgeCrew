@@ -87,7 +87,9 @@ _REVISE_SYSTEM = (
     "- new work → a new task (id null) at the place it belongs; the user may "
     "say before, after or in between;\n"
     "- changed work → the same id with a new title;\n"
-    "- work the user no longer wants → status \"skipped\";\n"
+    "- work the user no longer wants → status \"skipped\", also when it is "
+    "done already and the message replaces it (\"not mysql, use postgres\"); "
+    "finished work the user still wants keeps its status;\n"
     "- work the user wants done again → status \"pending\";\n"
     "- work the user wants in another order → the same ids in the new order;\n"
     "- a question, a status ask, an \"ok\", or anything that changes no work "
@@ -303,7 +305,7 @@ def _status_after(old: str, said: str) -> str:
     """What the reviser may do to an item's status: drop it, or put it back
     to do again. Done, running and failed are the agent's to set."""
     said = (said or "").strip().lower()
-    if said == "skipped" and old in ("pending", "running"):
+    if said == "skipped":
         return "skipped"
     if said == "pending" and old in ("done", "failed", "skipped"):
         return "pending"
@@ -339,6 +341,8 @@ def _merged(board: dict, tasks: list) -> tuple[dict, list]:
                 changes.append(f"changed {slug}: {title}")
                 item["title"] = title
             status = _status_after(item["status"], str(t.get("status") or ""))
+            if status == "skipped" and item.get("enforced") and item["status"] == "done":
+                status = "done"          # a target that passed is the record of it
             if status == "pending" and status != item["status"]:
                 # Work to do again is held at FINAL like any planned item
                 # and is not closed for the agent when its answer is taken.

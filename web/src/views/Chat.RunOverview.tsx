@@ -394,6 +394,7 @@ export function RunOverview({ sessionId, busy, awaiting, subtasks, steps, phase,
 
   const [newGoal, setNewGoal] = useState('');
   const [showDoneGoals, setShowDoneGoals] = useState(false);
+  const [showParked, setShowParked] = useState(false);
   const [goalErr, setGoalErr] = useState('');
   // The chat shown now, and which overview answer is the newest one asked
   // for: a slower poll or another chat's reply never overwrites a newer one.
@@ -419,9 +420,22 @@ export function RunOverview({ sessionId, busy, awaiting, subtasks, steps, phase,
       return false;
     }).finally(() => { if (sid === sidRef.current) setGoalPending(false); });
   };
-  useEffect(() => { setNewGoal(''); setGoalErr(''); setShowDoneGoals(false); setGoalPending(false); }, [sessionId]);
+  useEffect(() => { setNewGoal(''); setGoalErr(''); setShowDoneGoals(false); setShowParked(false); setGoalPending(false); }, [sessionId]);
   const goals = ov?.goals ?? [];
-  const openGoals = goals.filter(g => g.status === 'open');
+  const openGoals = goals.filter(g => g.status === 'open' && !g.parked);
+  // Left open by an earlier message: folded, so the list is about the work now.
+  const parkedGoals = goals.filter(g => g.status === 'open' && g.parked);
+  const goalRow = (g: ChatGoal) => (
+    <GoalRow key={g.id} g={g} now={nowIds.has(g.id)} pending={goalPending}
+             onEdit={t => goalAct(() => chatGoalEdit(sessionId, g.id, { text: t }))}
+             onDone={() => goalAct(() => chatGoalEdit(sessionId, g.id, { status: 'done' }))}
+             onDrop={() => {
+               const shortText = g.title || g.text.slice(0, 200);
+               if (window.confirm(`Delete this goal? The agent stops work on it.\n\n${shortText}`)) {
+                 goalAct(() => chatGoalDrop(sessionId, g.id));
+               }
+             }} />
+  );
   const doneGoals = goals.filter(g => g.status === 'done');
   const nowIds = new Set(ov?.now ?? []);
   const bgCount = bg?.items.length ?? 0;
@@ -539,18 +553,17 @@ export function RunOverview({ sessionId, busy, awaiting, subtasks, steps, phase,
             <div className="run-ov-empty">No open goal. Your messages set them; you can add one here.</div>
           ) : (
             <ul className="run-ov-goals">
-              {openGoals.map(g => (
-                <GoalRow key={g.id} g={g} now={nowIds.has(g.id)} pending={goalPending}
-                         onEdit={t => goalAct(() => chatGoalEdit(sessionId, g.id, { text: t }))}
-                         onDone={() => goalAct(() => chatGoalEdit(sessionId, g.id, { status: 'done' }))}
-                         onDrop={() => {
-                           const shortText = g.title || g.text.slice(0, 200);
-                           if (window.confirm(`Delete this goal? The agent stops work on it.\n\n${shortText}`)) {
-                             goalAct(() => chatGoalDrop(sessionId, g.id));
-                           }
-                         }} />
-              ))}
+              {openGoals.map(goalRow)}
             </ul>
+          )}
+          {parkedGoals.length > 0 && (
+            <div className="run-ov-earlier">
+              <button type="button" className="ghost xs run-ov-link" onClick={() => setShowParked(v => !v)}
+                      aria-expanded={showParked} title="Goals of earlier messages that were not finished">
+                {showParked ? '▾' : '▸'} Earlier, not finished ({parkedGoals.length})
+              </button>
+              {showParked && <ul className="run-ov-goals">{parkedGoals.map(goalRow)}</ul>}
+            </div>
           )}
           {showDoneGoals && (
             <ul className="run-ov-goals done">

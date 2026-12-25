@@ -444,7 +444,9 @@ export async function chatProcessDownload(id: number, key: string, path?: string
 
 /** The Run overview: the chat's goals and what changed the course of the work. */
 export type ChatGoal = { id: string; text: string; title?: string; status: 'open' | 'done' | 'dropped' | string;
-                         turn?: number; closed_turn?: number };
+                         turn?: number; closed_turn?: number;
+                         /** open, but of an earlier message and not worked on now */
+                         parked?: boolean };
 export type ChatDecision = { t: number; by: 'you' | 'agent' | 'harness' | string;
                              kind: string; text: string; why?: string; turn?: number;
                              slug?: string };

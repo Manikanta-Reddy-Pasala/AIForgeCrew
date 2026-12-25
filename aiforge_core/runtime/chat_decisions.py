@@ -194,6 +194,7 @@ def goal_lines(changes) -> list:
         c = str(c)
         for raw, said in (("dropped ", "Goal dropped "), ("changed ", "Goal changed "),
                           ("reopened ", "Goal reopened "), ("added ", "Goal added "),
+                          ("finished ", "Goal finished "),
                           ("marked done ", "Goal marked done ")):
             if c.startswith(raw):
                 c = said + c[len(raw):]

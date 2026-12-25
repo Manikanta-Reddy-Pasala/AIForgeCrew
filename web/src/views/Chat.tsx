@@ -1780,7 +1780,7 @@ export default function Chat({ project }: { project?: ChatProject } = {}) {
       setSideTasks(r.tasks);
       setSideLimit(r.limit);
       // A task's answer was just added to the main chat: show it.
-      const newlyPosted = r.tasks.filter(t => t.posted && t.state === 'done'
+      const newlyPosted = r.tasks.filter(t => t.posted && (t.state === 'done' || t.state === 'stopped')
         && !postedRef.current.has(t.id));
       r.tasks.forEach(t => { if (t.posted) postedRef.current.add(t.id); });
       if (newlyPosted.length && activeIdRef.current === fid && !busyRef.current) {
@@ -1802,7 +1802,7 @@ export default function Chat({ project }: { project?: ChatProject } = {}) {
   }, [familyId]);
 
   const sideActive = sideTasks.some(t => t.state === 'queued' || t.state === 'running'
-    || (t.state === 'done' && !t.posted));
+    || !t.posted);
   useEffect(() => {
     if (!sideActive) return;
     const h = setInterval(loadSideTasks, 3000);
