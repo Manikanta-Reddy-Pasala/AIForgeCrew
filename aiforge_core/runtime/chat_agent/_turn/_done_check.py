@@ -54,6 +54,9 @@ _SEND_BACKS = 3
 #: one more command between them resets the in-a-row count: live, one turn
 #: was sent back 14 times on a stale failure the answer had moved past.
 _SEND_BACKS_TOTAL = 6
+#: A check that gave no clear word is asked once more when it failed this
+#: fast. (A slow one is a model that is down or busy: not waited for twice.)
+_ASK_AGAIN_S = 10
 
 _SYSTEM = (
     "You check whether an AI coding agent may end its turn. You are given the "
@@ -74,7 +77,9 @@ _SYSTEM = (
     "for (\"shall I continue?\", \"want me to fix the rest?\"); it says "
     "something is fixed or works, but the measured actions show no check, "
     "test or run of it after the last change, or the last such run failed; "
-    "items of the task board are still open.\n"
+    "items of the task board are still open; an item is marked failed by the "
+    "agent, but the reply names no blocker outside its reach and the measured "
+    "actions show no real tries at it.\n"
     "A reply that finished the work and names a side failure still there "
     "after focused attempts to fix it is DONE, not UNFINISHED, but only when "
     "that failure is NOT what the request asked to fix or make work, and the "
@@ -134,9 +139,17 @@ def _applies(st, builder, strict_finish) -> bool:
                 # least _SPEC_ENOUGH things and every one is there. A model
                 # reading the reply adds a call (its own prompt: on a one-slot
                 # server also a re-read of the turn's prompt) and no proof.
+                # (Names only: it says nothing about board items not done yet.)
                 and not (getattr(st, "contract_checked", 0) >= _SPEC_ENOUGH
-                         and not getattr(st, "contract_gaps", None))
+                         and not getattr(st, "contract_gaps", None)
+                         and not _board_left(st))
                 and getattr(st, "done_check_calls", 0) < _CALLS_PER_TURN)
+
+
+def _board_left(st) -> bool:
+    """The task board has items that are open or were given up on."""
+    return any(it.get("status") not in ("done", "skipped")
+               for it in (getattr(st, "board", None) or {}).values())
 
 
 def judged_done(st) -> bool:
@@ -152,7 +165,12 @@ def parts_may_close(st) -> bool:
     or a skipped one after the model worked the parts, leaves them open:
     the call ``open_for_final`` makes, so the board gate has reminded about
     them and the closing note names them. (``board_used`` alone is not it:
-    the harness sets it for a carried target or a mid-run revision.)"""
+    the harness sets it for a carried target or a mid-run revision.)
+    Never on a turn that was cut short: told to wrap up by the loop guard, or
+    out of time. Its answer was not checked, and any verdict still held is
+    about an earlier reply."""
+    if getattr(st, "wrapping_up", False) or getattr(st, "deadline_final", None) is not None:
+        return False
     if judged_done(st):
         return True
     return not getattr(st, "done_check_ran", False) \
@@ -223,6 +241,10 @@ def _measured(st) -> str:
         left = [f"{s}: {board[s].get('title') or ''}".strip() for s in open_items(board)]
         if left:
             lines.append("TASK BOARD, STILL OPEN: " + "; ".join(left[:8]))
+        gave_up = [f"{s}: {it.get('title') or ''}".strip() for s, it in board.items()
+                   if it.get("status") == "failed"]
+        if gave_up:
+            lines.append("MARKED FAILED BY THE AGENT: " + "; ".join(gave_up[:8]))
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -344,6 +366,15 @@ def verdict(role: str, goal: str, reply: str, ran: str, later: str = "",
     return words[-1].replace(" ", "_").lower() if words else ""
 
 
+def _open_line(st) -> str:
+    """The board's open items, so the send-back names the work that is left."""
+    from ._tasks import open_items
+    board = getattr(st, "board", None) or {}
+    left = [f"{s}: {board[s].get('title') or ''}".strip() for s in open_items(board)]
+    return ("\nNot marked done on your task board: " + "; ".join(left[:8])
+            + ". Mark each one with plan_progress when it is.") if left else ""
+
+
 def gate(st, step, builder=None, strict_finish=False):
     """Run on the reply a turn would end on. Returns ``"continue"`` when the
     check says the request is unfinished (the model is sent back), else None."""
@@ -367,9 +398,15 @@ def gate(st, step, builder=None, strict_finish=False):
     yield {"type": "thought", "role": "system",
            "text": "⧗ checking the reply against the request…"}
     later = "\n".join(f"- {str(s).strip()}" for s in (getattr(st, "steers", None) or [])[-5:])
-    said = verdict(str(getattr(st, "role", "") or "chat"), goal, text, _measured(st),
-                   later=later, session_id=getattr(st, "session_id", None),
-                   earlier=_earlier_request(st, goal))
+    sid = getattr(st, "session_id", None)
+
+    def ask():
+        return verdict(str(getattr(st, "role", "") or "chat"), goal, text, _measured(st),
+                       later=later, session_id=sid, earlier=_earlier_request(st, goal))
+    asked = time.monotonic()
+    said = ask()
+    if not said and time.monotonic() - asked < _ASK_AGAIN_S and not _stopped(sid):
+        said = ask()         # a quick failure or an unclear word: one more try
     st.done_check_unfinished = said == "unfinished"
     st.done_check_said = said
     if said != "unfinished":
@@ -390,7 +427,7 @@ def gate(st, step, builder=None, strict_finish=False):
     yield {"type": "thought", "text": text}
     yield {"type": "thought", "role": "system",
            "text": "▶ the check says the request is not finished — continuing"}
-    st.convo.append({"role": "user", "content": NUDGE})
+    st.convo.append({"role": "user", "content": NUDGE + _open_line(st)})
     return "continue"
 
 

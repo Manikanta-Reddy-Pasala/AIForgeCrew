@@ -42,8 +42,9 @@ CORE_OFF = {
     # 3 of 3 runs (one label left "1 - 1 year"), gate on 8/8 in 3 of 3; a C++
     # ticket quoting two entity strings: 517/517 either way, no slower. It
     # fires only when the request quotes example results the tests lack.
-    # the board stays (panel); the harness stops re-opening and parking items
-    "AIFORGE_CHAT_ITEM_VERIFY": "0",
+    # the board stays (panel); the harness stops parking items.
+    # AIFORGE_CHAT_ITEM_VERIFY stays ON: it speaks only when an item is closed
+    # with nothing run for it, or on a red test run (12-25: false "done").
     "AIFORGE_CHAT_ITEM_TIMEBOX_S": "0",    # also turns off parking (history reset)
     # AIFORGE_CHAT_SECTION_CHECK stays ON: it runs only when the model closes a
     # task (the section's own spec text rides on that "done" result), a

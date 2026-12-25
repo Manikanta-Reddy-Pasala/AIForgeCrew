@@ -39,7 +39,7 @@ def test_the_advisory_item_close_is_accepted_with_a_warning(monkeypatch, tmp_pat
                          item_log=[], item_seen={}, item_start=0, item_prev_start=None,
                          item_rejects={}, item_reset_pending=False, item_resets=0,
                          item_last_closed=None, item_fresh_close=False, file_hashes={},
-                         tree_hashes={}, tree_pending=False)
+                         tree_hashes={}, tree_pending=False, item_looked=True)
     res, ev = _items.review_progress(st, {"ok": True, "slug": "a", "status": "done"}, [])
     assert res["ok"] is True and board["a"]["status"] == "done"
     assert "accepted as done" in res.get("warning", "")
@@ -55,6 +55,9 @@ def test_an_item_whose_last_test_run_is_red_is_accepted_unverified_and_named(mon
                          item_start=0, item_prev_start=None, item_rejects={},
                          item_reset_pending=False, item_resets=0, item_last_closed=None,
                          item_fresh_close=False, file_hashes={}, tree_hashes={}, tree_pending=False)
+    res, ev = _items.review_progress(st, {"ok": True, "slug": "a", "status": "done"}, [])
+    assert res["ok"] is False and "FAILED" in res["error"]       # once (12-25)
+    board["a"]["status"] = "done"                                # said again
     res, ev = _items.review_progress(st, {"ok": True, "slug": "a", "status": "done"}, [])
     assert res["ok"] is True and board["a"]["status"] == "done"
     assert "FAILED" in res["warning"] and board["a"]["note"].startswith("UNVERIFIED")

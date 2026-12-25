@@ -166,9 +166,21 @@ def _set_task(child: dict, **fields) -> dict:
     return child
 
 
+def _gave_up(text: str) -> bool:
+    """The answer says the work was not finished: a stop or failure banner, or
+    the harness's own closing line."""
+    from aiforge_core.runtime.chat_agent._turn._done_check import UNFINISHED_HEAD
+    from aiforge_core.runtime.chat_agent._turn._finish import _OPEN_ITEMS_HEAD
+    text = text.strip()
+    return (text.startswith(("(stopped", "⚠"))
+            or f"\n_{UNFINISHED_HEAD}" in text or f"\n_{_OPEN_ITEMS_HEAD}" in text)
+
+
 def _settle_finished(child: dict) -> dict:
     """A task marked running whose run is gone has ended: done when it left an
-    answer, stopped when it did not (Stop, a crash, or an API restart)."""
+    answer, stopped when it did not (Stop, a crash, or an API restart) or when
+    the answer itself says the work was not finished. That answer is kept
+    (``partial``) and shown like any other, marked as not finished."""
     task = child.get("task") or {}
     if task.get("state") != RUNNING or _is_running(child["id"]):
         return child
@@ -176,8 +188,9 @@ def _settle_finished(child: dict) -> dict:
     rows = chat_store.get_messages(child["id"]) or []
     answered = bool(rows) and rows[-1].get("role") == "assistant" \
         and bool((rows[-1].get("content") or "").strip())
-    return _set_task(child, state=DONE if answered else STOPPED,
-                     ended=time.time())
+    partial = answered and _gave_up(rows[-1].get("content") or "")
+    return _set_task(child, state=DONE if answered and not partial else STOPPED,
+                     ended=time.time(), **({"partial": True} if partial else {}))
 
 
 def _children(parent_id: int) -> list[dict]:
@@ -365,13 +378,13 @@ def _post_results(parent_id: int) -> int:
             task = c.get("task") or {}
             if task.get("posted") or task.get("state") not in (DONE, STOPPED):
                 continue
-            if task.get("state") == DONE:
+            if task.get("state") == DONE or task.get("partial"):
                 answer = _last(chat_store.get_messages(c["id"]) or [],
                                "assistant") or {}
                 prompt = " ".join((task.get("prompt") or "").split())[:200]
                 chat_store.add_message(
                     parent_id, "assistant",
-                    f"**Side task:** {prompt}\n\n{(answer.get('content') or '').strip()}",
+                    f"**Side task{' (not finished)' if task.get('partial') else ''}:** {prompt}\n\n{(answer.get('content') or '').strip()}",
                     [{"type": "side_task", "session_id": c["id"],
                       "title": c.get("title")}],
                     mode=task.get("mode") or "simple")
@@ -442,7 +455,7 @@ def _view(child: dict) -> dict:
     task = child.get("task") or {}
     state = task.get("state") or QUEUED
     preview, full = "", ""
-    if state == DONE:
+    if state == DONE or task.get("partial"):
         answer = _last(chat_store.get_messages(child["id"]) or [], "assistant") or {}
         full = (answer.get("content") or "").strip()[:_ANSWER_CHARS]
         preview = " ".join(full.split())[:240]

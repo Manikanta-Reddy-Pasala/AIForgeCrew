@@ -26,7 +26,7 @@ def test_lean_sets_its_switches_but_an_explicit_setting_wins(monkeypatch):
     monkeypatch.setenv("AIFORGE_CHAT_SPEC_AUDIT", "1")       # the operator's choice
     lean.apply()
     import os
-    assert os.environ["AIFORGE_CHAT_DONE_CHECK"] == "0"
+    assert "AIFORGE_CHAT_DONE_CHECK" not in lean.LEAN_OFF     # stays on (12-25)
     assert os.environ["AIFORGE_CHAT_REVIEW_PASS"] == "0"
     assert os.environ["AIFORGE_CHAT_SAY_PLAN"] == "0"
     assert os.environ["AIFORGE_CHAT_SPEC_AUDIT"] == "1"

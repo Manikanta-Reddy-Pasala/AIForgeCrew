@@ -90,7 +90,8 @@ def item_fields() -> dict:
     return {"item_log": None, "item_seen": {}, "item_start": 0,
             "item_prev_start": None, "item_rejects": {},
             "item_reset_pending": False, "item_resets": 0,
-            "item_last_closed": None, "item_fresh_close": False}
+            "item_last_closed": None, "item_fresh_close": False,
+            "item_looked": False, "item_red_close": []}
 
 
 def tracking(st) -> bool:
@@ -189,6 +190,8 @@ def note_evidence(st, name, args, result) -> None:
             return
         rname, rargs, rres = run
         ok = rres.get("ok")
+        if ok is not False and not rres.get("error"):
+            st.item_looked = True          # at least something was looked at
         if _is_test_run(rname, rargs):
             from aiforge_core.runtime.failure_signature import (
                 result_text,
@@ -312,7 +315,11 @@ def review_progress(st, result: dict, events: list):
             if not ok:
                 from ._section_check import strict
                 tries = st.item_rejects.get(slug, 0)
-                if not strict():
+                red = bool(facts["test"] and facts["test"][1] == "red")
+                looked = bool(evs) or getattr(st, "item_looked", False)
+                if not strict() and (tries or not (red or not looked)):
+                    if red:
+                        st.item_red_close = [*(getattr(st, "item_red_close", None) or []), slug]
                     # Advisory: the close stands, with what the evidence shows
                     # (board note, evidence card, a warning to the model) — the
                     # refusal sent the model round re-testing item by item. A
@@ -325,10 +332,20 @@ def review_progress(st, result: dict, events: list):
                     result = {**result, "warning": (
                         f"accepted as done, but {why}. Make sure the full test run "
                         "before you finish is green.")}
-                elif tries < max_retries():
+                # (Refused once when nothing at all ran for the item, or its
+                # last test run is red: that is work called done, not a check
+                # still owed. Said again, it stands: a question needs no
+                # command, and the red test may be another item's —
+                # ``reopen_red`` settles that when the turn ends.)
+                elif tries < max(max_retries(), 0 if strict() else 1):
                     st.item_rejects[slug] = tries + 1
                     item["status"] = "running"
                     hint = _GENERIC_HINTS[min(tries, len(_GENERIC_HINTS) - 1)]
+                    if not strict():
+                        hint += (" If the failing test belongs to another item, mark this "
+                                 "one done again." if red else
+                                 " If the item truly needs no command or edit (a question, "
+                                 "say), mark it done again.")
                     result = {"ok": False, "slug": slug, "status": "running",
                               "error": f"not accepted as done: {why}.",
                               "next_step": hint,
@@ -350,6 +367,7 @@ def review_progress(st, result: dict, events: list):
         if not carried:
             st.item_prev_start = st.item_start
         st.item_start = len(st.item_log)
+        st.item_looked = False
         st.item_last_closed = slug
         st.item_fresh_close = True
         if reset_enabled() and open_items(st.board):
@@ -357,6 +375,26 @@ def review_progress(st, result: dict, events: list):
         return result, events
     except Exception:  # noqa: BLE001 — the board must keep working
         return result, events
+
+
+def reopen_red(st) -> list:
+    """At the end of the turn: an item closed on a red test run goes back to
+    open when the turn's last test run is still red. The board and the answer
+    then say it is not done. Returns the UI events."""
+    slugs = getattr(st, "item_red_close", None) or []
+    last = next((e for e in reversed(getattr(st, "item_log", None) or [])
+                 if e[0] == "test"), None)
+    if not slugs or last is None or last[1] != "red":
+        return []
+    events = []
+    for slug in dict.fromkeys(slugs):
+        item = st.board.get(slug)
+        if item and item.get("status") == "done":
+            item["status"] = "pending"
+            item["note"] = ("NOT DONE: the last test run is red"
+                            + (f" ({last[2]})" if last[2] else ""))[:_NOTE_MAX]
+            events.append({"type": "subtask_update", "slug": slug, "status": "pending"})
+    return events
 
 
 def _next_open(board: dict):

@@ -39,7 +39,7 @@ from ._shared import (
     _THE_FINALIZE_TOOL,
     _log,
 )
-from ._tasks import board_nudge_allowed, open_for_final, unfinished_reminder
+from ._tasks import board_nudge_allowed, open_for_final, open_items, unfinished_reminder
 
 
 def _final_nudges(st, step, builder, strict_finish, _asks):
@@ -202,6 +202,8 @@ def _final_nudges(st, step, builder, strict_finish, _asks):
 
 #: Opens that line (so a copy of it in a later answer can be taken out).
 _OPEN_ITEMS_HEAD = "Not done from the task list:"
+#: ... when the model never marked any of them: some may well be done.
+_UNCONFIRMED_HEAD = "Not confirmed as done:"
 #: Opens the line naming what the request spells out and the code lacks.
 _CONTRACT_HEAD = "Missing from what the request names:"
 
@@ -210,7 +212,8 @@ def _strip_own_notes(text: str) -> str:
     """``text`` without a copy of the harness's own closing lines (the model
     sees them in the history and may write them again)."""
     from ._done_check import UNFINISHED_HEAD
-    heads = "|".join(re.escape(h) for h in (_OPEN_ITEMS_HEAD, _CONTRACT_HEAD, UNFINISHED_HEAD))
+    heads = "|".join(re.escape(h) for h in (_OPEN_ITEMS_HEAD, _UNCONFIRMED_HEAD, _CONTRACT_HEAD,
+                                              UNFINISHED_HEAD))
     return re.sub(rf"\n*^_(?:{heads})[^\n]*_[ \t]*$", "", text or "", flags=re.M).rstrip()
 
 
@@ -224,10 +227,19 @@ def _open_items_note(st, builder, text: str = "") -> str:
             return ""               # a plan presents them; a question waits on the user
         out = ""
         left = open_for_final(st)
-        if left and (st.board_used or getattr(st, "board_touched", False)):
+        worked = st.board_used or getattr(st, "board_touched", False)
+        head = _OPEN_ITEMS_HEAD
+        from ._done_check import parts_may_close
+        if not parts_may_close(st):
+            # The request's parts were not closed out: they are named too,
+            # also on a turn that never touched the board.
+            left, worked = open_items(st.board), True
+            if not getattr(st, "board_touched", False):
+                head = _UNCONFIRMED_HEAD
+        if left and worked:
             names = "; ".join(str(st.board[s].get("title") or s) for s in left[:6])
             more = f" and {len(left) - 6} more" if len(left) > 6 else ""
-            out = f"\n\n_{_OPEN_ITEMS_HEAD} {names}{more}._"
+            out = f"\n\n_{head} {names}{more}._"
         # The spec check's send-backs ran out with names still missing: the
         # answer says so, never "done" over them.
         gaps = getattr(st, "contract_gaps", None) or []
@@ -492,6 +504,14 @@ def _accept_final(st, step, builder, strict_finish, plan_mode, readonly_mode,
     # to flip.
     from . import _done_check
     _unfinished = _done_check.unfinished_note(st)
+    try:
+        # (Not over a "done": that check saw the red run and judged it to be
+        # beside the request.)
+        if not (_done_check.judged_done(st) and _done_check.parts_may_close(st)):
+            from ._items import reopen_red
+            yield from reopen_red(st)
+    except Exception:  # noqa: BLE001 — the board never blocks an answer
+        pass
     # Not when the done check ran and gave no "done" (unfinished, timeout,
     # failure): the parts stay open and the answer says which are not done,
     # rather than a dock and board that claim they are.
@@ -769,6 +789,8 @@ _SHARED_GATES = frozenset({"contract_nudges", "done_check_nudges"})
 # announces the next step is not an answer at all).
 #: Edits that make a later finish a new attempt (the budget refills).
 _REFILL_EDITS = 3
+#: ... or this many tool calls (work over ssh, a deploy: it edits no file here).
+_REFILL_ACTIONS = 8
 
 
 def _finish_cap() -> int:
@@ -780,10 +802,13 @@ def _finish_cap() -> int:
 
 def finish_budget_left(st, take: bool = True) -> bool:
     """One of the turn's shared content send-backs (``_finish_cap()``), or
-    False when spent. Real work since the last one (``_REFILL_EDITS`` edits)
-    refills it: a long multi-part turn is checked at each finish it makes."""
+    False when spent. Real work since the last one (``_REFILL_EDITS`` edits or
+    ``_REFILL_ACTIONS`` tool calls) refills it: a long multi-part turn is
+    checked at each finish it makes."""
     edits = getattr(st, "edits_made", 0)
-    if edits - getattr(st, "finish_sb_edits", edits) >= _REFILL_EDITS:
+    acts = (_acted_mark(st) or (0, None))[0]
+    if (edits - getattr(st, "finish_sb_edits", edits) >= _REFILL_EDITS
+            or acts - getattr(st, "finish_sb_acts", acts) >= _REFILL_ACTIONS):
         st.finish_sb = 0
     used = getattr(st, "finish_sb", 0)
     if used >= _finish_cap():
@@ -791,6 +816,7 @@ def finish_budget_left(st, take: bool = True) -> bool:
     if take:
         st.finish_sb = used + 1
         st.finish_sb_edits = edits
+        st.finish_sb_acts = acts
     return True
 
 

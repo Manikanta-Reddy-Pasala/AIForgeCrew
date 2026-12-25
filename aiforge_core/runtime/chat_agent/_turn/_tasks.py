@@ -375,8 +375,9 @@ def apply_progress(board: dict, args: dict, *,
             board[slug]["self_added"] = True
     else:
         placing = any(args.get(k) not in (None, "") for k in ("after", "before", "position"))
-        new_status = status or ("done" if not (title or placing) else
-                                board[slug]["status"])
+        # No status named: it stays as it is. (It used to mean "done", so a
+        # call that only recorded a decision closed the item.)
+        new_status = status or board[slug]["status"]
         refused = _enforced_refusal(board, slug, new_status, args) \
             or _request_skip_refusal(board, slug, new_status, args, allow_request_removal)
         if refused:
@@ -390,7 +391,10 @@ def apply_progress(board: dict, args: dict, *,
     result = {"ok": True, "slug": slug, "status": item["status"],
               **({"note": f"already on your task board as {slug}: "
                           f"{item['title']} — use slug {slug} for it"}
-                 if slug != asked else {}),
+                 if slug != asked else
+                 {"note": f"no status given: {slug} stays {item['status']}. Pass "
+                          "status to change it (running, done, failed)."}
+                 if not (status or title or moved or added) else {}),
               "open": [f"{s}: {board[s]['title']}" for s in still_open[:20]],
               "open_count": len(still_open)}
     if title or moved or added:

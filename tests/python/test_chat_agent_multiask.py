@@ -138,6 +138,8 @@ def test_multiask_parts_stay_open_when_the_check_ran_without_saying_done(tmp_pat
     from aiforge_core.runtime.chat_agent._turn import _done_check
     monkeypatch.setattr(_done_check, "parts_may_close", lambda st: False)
     fn = _scripted([
+        # (nothing ran for it: refused once, and it stands when said again)
+        'ACTION: plan_progress\nARGS_JSON: {"slug": "part-1", "status": "done"}',
         'ACTION: plan_progress\nARGS_JSON: {"slug": "part-1", "status": "done"}',
         "FINAL: 1) bug fixed 2) meter explained 3) retry added",
         "FINAL: All three are handled: the bug is fixed, the meter is explained, retry added.",

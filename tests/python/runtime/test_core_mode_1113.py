@@ -115,8 +115,8 @@ def test_core_mode_keeps_task_board_and_evidence(monkeypatch):
     ev = st.board["part-1"]["evidence"]
     assert [s["tool"] for s in ev["steps"]] == ["file_patch", "run_command"]
 
-    # the per-item evidence log runs with the done-check off
-    assert not _items.verify_enabled() and not _items.active(st)
+    # an item is not "done" on nothing in core mode either (12-25)
+    assert _items.verify_enabled()
     assert _items.tracking(st)
 
 
